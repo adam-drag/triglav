@@ -48,6 +48,8 @@ test('a New initiative draft is kept when the Client switches to another kind an
 // A new project asks its Architect to draft the design: the request is the first message of the chat, and the room says the
 // Architect is drafting. The GitHub repository is set at creation and can be changed in the Repositories panel.
 test('a new project shows the first message to the Architect, and its GitHub repository can be changed in the room', async ({ page, consoleErrors }) => {
+  // The Architect pane is folded to its rail: the drafting note must still be seen.
+  await page.addInitScript(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await openLive(page, 'new');
   await page.getByTestId('kind-initiative').click();
   await page.getByTestId('initiative-title').fill('First message');
@@ -56,10 +58,11 @@ test('a new project shows the first message to the Architect, and its GitHub rep
   await page.getByTestId('initiative-prompt').fill('Plan the first message flow.');
   await page.getByTestId('initiative-submit').click();
   await page.waitForURL(/#\/initiatives\/first-message-[0-9a-f]{6}$/);
-  await expect(page.getByTestId('chat-client').first()).toContainText('Draft the design of this initiative from T-brief.');
   await expect(page.getByTestId('draft-working')).toHaveText('The Architect is drafting the design. Its proposal will come here as a change for you to Confirm.');
   await expect(page.getByTestId('draft-retry-note')).toHaveCount(0);
 
+  await page.getByTestId('architect-open').click();
+  await expect(page.getByTestId('chat-client').first()).toContainText('Draft the design of this initiative from T-brief.');
   await page.getByTestId('repos-open').click();
   await expect(page.getByTestId('repo-settings-github')).toHaveValue('acme/app');
   await page.getByTestId('repo-settings-github').fill('acme/other');
@@ -68,7 +71,7 @@ test('a new project shows the first message to the Architect, and its GitHub rep
   // A bad value is refused by the server with a plain message that does not repeat it.
   await page.getByTestId('repo-settings-github').fill('not a slug');
   await page.getByTestId('repo-settings-save').click();
-  await expect(page.getByTestId('repo-settings-error')).toHaveText('The GitHub repository must be owner/name, for example acme/app.');
+  await expect(page.getByTestId('repo-settings-error')).toHaveText('Repository app: The GitHub repository must be owner/name, for example acme/app.');
   expect(consoleErrors.splice(0).every((e) => /status of 400/.test(e))).toBe(true);
   // Clearing it is allowed, and a reload shows what was stored.
   await page.getByTestId('repo-settings-github').fill('');

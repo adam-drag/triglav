@@ -260,7 +260,7 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
  * start, so the next message stops an idle process first (queueSend in src/chat-queue.ts). A turn in progress is never cut.
  */
 export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github: string | null) {
-  const next = githubOf(github, 'The GitHub repository') ?? null;
+  const next = githubOf(github, `Repository ${slug}: The GitHub repository`) ?? null;
   return tx(ctx, async (conn) => {
     const r = await queryOne(conn, 'SELECT id, repos, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
     if (!r) throw notFound(`Initiative ${key}`);

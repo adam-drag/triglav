@@ -57,11 +57,16 @@ function clearDraftError(k: string) {
   }
 }
 
-/** The note of a new project's first draft: not asked yet (with Retry), or being drafted now. Nothing once the Architect has talked. */
-function DraftNote({ k, draftable, chat }: { k: string; draftable: boolean; chat: { loaded: boolean; messages: unknown[]; state: string | null } }) {
+/**
+ * The note of a new project's first draft: not asked yet (with Retry), or being drafted now. It sits in the room's main column,
+ * not in the Architect pane, because the pane starts as a rail and the Client must see a failed first send without opening it.
+ * It reads the chat itself, so it follows the chat's messages and state live.
+ */
+function DraftBanner({ k, chatId }: { k: string; chatId: string }) {
+  const chat = useChat(chatId, ARCHITECT_CHATS);
   const act = useAction();
   const [stored, setStored] = useState<string | null>(() => readDraftError(k));
-  if (!draftable || !chat.loaded) return null;
+  if (!chat.loaded) return null;
   if (chat.messages.length === 0) {
     const retry = async () => {
       if (await act.run(() => post(`/api/initiatives/${k}/draft`, {}))) {
@@ -1646,7 +1651,7 @@ function storedWidth(): ArchitectWidth {
  * when a message or a Confirm card arrived since the pane was last open. The chat stays loaded in every width, so the dot
  * and the room's reload on a card work while it is folded.
  */
-function ArchitectPane({ k, draftable, chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { k: string; draftable: boolean; chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
+function ArchitectPane({ chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
   const chat = useChat(chatId, ARCHITECT_CHATS);
   // What the Client has seen: the chat as first loaded, then everything up to the last time the pane was open. Only a
   // message or a card that arrives after that lights the rail's dot.
@@ -1704,7 +1709,6 @@ function ArchitectPane({ k, draftable, chatId, width, pane, onWidth, onDecided, 
           </div>
         </div>
         <p className="muted architect-note">The Architect reads this design and the code at origin. A change it proposes waits for your Confirm.</p>
-        <DraftNote k={k} draftable={draftable} chat={chat} />
         <ChatLog chatId={chatId} chat={chat} who="The Architect" onDecided={onDecided} reply={reply} blocks={blocks} showKey={`${width}:${pane}`} empty={<p className="muted chat-empty">Ask the Architect about the design, or tell it what changed.</p>} />
       {chips.length > 0 && (
         <ul className="quote-chips" data-testid="quote-chips" aria-label="References">
@@ -1879,6 +1883,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
             </nav>
             <div className={`room-body arch-${i.chat_id ? width : 'none'}`}>
               <div className="room-main">
+                {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chatId={i.chat_id} />}
                 {inbox?.(open, version + nudge)}
                 <nav className="subtabs" aria-label="Room">
                   <a href={`#/initiatives/${k}`} aria-current={tab === 'design' ? 'page' : undefined} data-testid="tab-design" onClick={(e) => (e.preventDefault(), setTab('design'))}>
@@ -1928,8 +1933,6 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
               </div>
               {i.chat_id && (
                 <ArchitectPane
-                  k={k}
-                  draftable={i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research')}
                   chatId={i.chat_id}
                   blocks={{
                     ids: new Set((data.version.doc.blocks as Json[]).map((b) => b.id as string)),

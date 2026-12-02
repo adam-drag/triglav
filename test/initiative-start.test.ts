@@ -136,7 +136,7 @@ describe.skipIf(!TEST_DB_URL)('a new initiative asks its Architect to draft', ()
       for (const bad of ['o/.', 'o/..', 'bad', 'x'.repeat(50) + '/y']) {
         const r = await put('app', bad);
         expect(r.statusCode).toBe(400);
-        expect(r.json().message).toBe('The GitHub repository must be owner/name, for example acme/app.');
+        expect(r.json().message).toBe('Repository app: The GitHub repository must be owner/name, for example acme/app.');
         expect(await slugOf()).toBe('acme/other');
       }
       expect((await put('nope', 'a/b')).statusCode).toBe(404);
