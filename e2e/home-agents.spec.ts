@@ -1,0 +1,103 @@
+import { expect, openLive, SimAgent, test } from './fixtures.ts';
+
+// Home's Agents card: two lines per row, a work line cut with an ellipsis, no sideways scroll at any width.
+// The e2e stack has no transcripts, so /api/map is stubbed with long `now` lines.
+const SHOTS = 'e2e/screenshots/home-agents';
+const LONG = 'Reading the very long file path src/some/deeply/nested/folder/with/a/really/long/name/that/keeps/going.ts to check the layout';
+
+/** Ends each agent's session first, so it leaves Home's online list before the next test. */
+async function leave(agents: SimAgent[]) {
+  await Promise.all(agents.map((a) => a.call('end_session', {}).catch(() => {})));
+  await Promise.all(agents.map((a) => a.close()));
+}
+
+async function register(count: number) {
+  const tag = Math.random().toString(36).slice(2, 6);
+  const list: SimAgent[] = [];
+  for (let i = 0; i < count; i++) {
+    const role = 'staff';
+    list.push(await SimAgent.register({ role, nickname: `very-long-agent-nickname-${tag}-number-${i}-that-should-be-cut-off`, focus: 'e2e' }));
+  }
+  return list;
+}
+
+/** Agent 1 has only a progress note, agent 2 has neither, the rest have a long `now`. */
+function mapBody(agents: SimAgent[]) {
+  const at = new Date().toISOString();
+  const now: Record<string, unknown> = {};
+  const progress: Record<string, unknown> = {};
+  agents.forEach((a, i) => {
+    if (i === 1) progress[a.id] = { note: `Progress note: ${LONG}`, at };
+    else if (i !== 2) now[a.id] = { at, doing: { text: LONG, since: at, running: true }, recent: [] };
+  });
+  return { prs: [], copilot_waiting: [], now, progress };
+}
+
+for (const count of [1, 3, 6]) {
+  for (const width of [375, 700, 1280]) {
+    test(`agents card with ${count} agents at ${width}px`, async ({ page, consoleErrors: _ }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const agents = await register(count);
+      try {
+        await page.route('**/api/map', (route) => route.fulfill({ json: mapBody(agents) }));
+        await openLive(page, '');
+        const rows = page.getByTestId('home-agent');
+        await expect(rows.first()).toBeVisible();
+        await expect(page.getByTestId('work-line').first()).not.toHaveText('Loading current work');
+        for (let i = 0; i < count; i++) {
+          const row = rows.filter({ has: page.locator(`a[href="#/agents/${agents[i]!.id}"]`) });
+          const line = row.getByTestId('work-line');
+          await expect(row.getByText('staff', { exact: true })).toBeVisible();
+          const text = (await line.textContent())!;
+          expect(await line.getAttribute('title')).toBe(text);
+          if (i === 2) expect(text).toBe('Idle, no current work');
+          else expect(text).toContain(i === 1 ? 'Progress note' : 'Reading the very long');
+          if (i !== 2) expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth), `line ${i} is cut`).toBe(true);
+        }
+        const sizes = await page.evaluate(() => ({ s: document.documentElement.scrollWidth, c: document.documentElement.clientWidth }));
+        expect(sizes.s).toBe(sizes.c);
+        const card = await page.getByTestId('home-agent').first().locator('xpath=ancestor::section').boundingBox();
+        expect(card!.x + card!.width).toBeLessThanOrEqual(width);
+        await page.getByTestId('home-agent').first().locator('xpath=ancestor::section').screenshot({ path: `${SHOTS}/agents-${count}-${width}.png` });
+      } finally {
+        await leave(agents);
+      }
+    });
+  }
+}
+
+test('work line says it is loading, then that it is not available', async ({ page }) => {
+  const [agent] = await register(1);
+  try {
+    await page.route('**/api/map', async (route) => {
+      await new Promise((r) => setTimeout(r, 1500));
+      await route.fulfill({ status: 500, json: { error: 'down' } });
+    });
+    await openLive(page, '');
+    const line = page.getByTestId('home-agent').first().getByTestId('work-line');
+    await expect(line).toHaveText('Loading current work');
+    await expect(line).toHaveText('Current work not available');
+  } finally {
+    await leave([agent!]);
+  }
+});
+
+test('home fetches /api/map once per tick, not on every event', async ({ page, consoleErrors: _ }) => {
+  const [agent] = await register(1);
+  try {
+    let calls = 0;
+    await page.route('**/api/map', (route) => {
+      calls++;
+      return route.fulfill({ json: mapBody([agent!]) });
+    });
+    await openLive(page, '');
+    await expect(page.getByTestId('work-line').first()).not.toHaveText('Loading current work');
+    // Events arrive at once from the stream; none of them may refetch the map.
+    for (let i = 0; i < 3; i++) await agent!.call('report_progress', { note: `note ${i}` }).catch(() => {});
+    await page.waitForTimeout(11_500);
+    expect(calls).toBeGreaterThanOrEqual(1);
+    expect(calls).toBeLessThanOrEqual(2);
+  } finally {
+    await leave([agent!]);
+  }
+});
