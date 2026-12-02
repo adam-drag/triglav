@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { workText } from '../web/src/work-line.tsx';
+import { workText } from '../web/src/work-text.ts';
 
 const at = Date.parse('2026-12-03T10:00:00Z');
 const researcher = (presence: string) => ({ role: 'researcher', presence });
