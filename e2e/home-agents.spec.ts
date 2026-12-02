@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { expect, openLive, SimAgent, test } from './fixtures.ts';
 
 // Home's Agents card: two lines per row, a work line cut with an ellipsis, no sideways scroll at any width.
@@ -82,9 +83,22 @@ test('work line says it is loading, then that it is not available', async ({ pag
   }
 });
 
-test('home fetches /api/map once per tick, not on every event', async ({ page, consoleErrors: _ }) => {
+// Headless Chromium keeps every tab visible, so the test sets the visibility the page reads and fires the change itself.
+async function setVisibility(page: Page, state: 'visible' | 'hidden') {
+  await page.evaluate((s) => {
+    (window as unknown as { __visibility: string }).__visibility = s;
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, state);
+}
+
+test('home fetches /api/map once per tick, not on events, and not while hidden', async ({ page, consoleErrors: _ }) => {
   const [agent] = await register(1);
+  const extra: SimAgent[] = [];
   try {
+    await page.addInitScript(() => {
+      (window as unknown as { __visibility: string }).__visibility = 'visible';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window as unknown as { __visibility: string }).__visibility });
+    });
     let calls = 0;
     await page.route('**/api/map', (route) => {
       calls++;
@@ -92,12 +106,21 @@ test('home fetches /api/map once per tick, not on every event', async ({ page, c
     });
     await openLive(page, '');
     await expect(page.getByTestId('work-line').first()).not.toHaveText('Loading current work');
-    // Events arrive at once from the stream; none of them may refetch the map.
-    for (let i = 0; i < 3; i++) await agent!.call('report_progress', { note: `note ${i}` }).catch(() => {});
-    await page.waitForTimeout(11_500);
-    expect(calls).toBeGreaterThanOrEqual(1);
-    expect(calls).toBeLessThanOrEqual(2);
+    expect(calls).toBe(1);
+    // Registering agents raises stream events and changes Home's agent list at once; none of them may refetch the map.
+    extra.push(...(await register(2)));
+    await expect(page.getByTestId('home-agent')).toHaveCount(3);
+    expect(calls).toBe(1);
+    // Showing the tab again right away does not poll either.
+    await setVisibility(page, 'hidden');
+    await setVisibility(page, 'visible');
+    expect(calls).toBe(1);
+    await expect.poll(() => calls, { timeout: 12_000 }).toBe(2);
+    // Hidden, the tick pauses: nothing is fetched over a full period.
+    await setVisibility(page, 'hidden');
+    await page.waitForTimeout(11_000);
+    expect(calls).toBe(2);
   } finally {
-    await leave([agent!]);
+    await leave([agent!, ...extra]);
   }
 });

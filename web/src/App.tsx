@@ -4778,12 +4778,16 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
   const [tick, setTick] = useState(0);
   const [nowMs, setNowMs] = useState(Date.now());
   useEffect(() => {
-    const bump = () => {
-      setNowMs(Date.now());
+    let last = Date.now();
+    // Never twice within one period: showing the tab fetches only when the last tick is a full period old.
+    const bump = (minGap: number) => {
+      if (document.visibilityState === 'hidden' || Date.now() - last < minGap) return;
+      last = Date.now();
+      setNowMs(last);
       setTick((n) => n + 1);
     };
-    const t = setInterval(() => document.hidden || bump(), 10_000);
-    const shown = () => document.hidden || bump();
+    const t = setInterval(() => bump(9_000), 10_000);
+    const shown = () => bump(10_000);
     document.addEventListener('visibilitychange', shown);
     return () => {
       clearInterval(t);
