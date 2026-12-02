@@ -55,15 +55,12 @@ export function publishReplies(chatId: string, replies: string[] | null) {
  * messageId is the stored message the command carries (the Client's message, whose images the runner reads), or null.
  */
 export async function queueSend(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, text: string, messageId: number | null = null): Promise<boolean> {
-  // The state is read under the row lock before the caller marks the chat working: a stop is queued only for a process that
-  // is idle between turns, so it never cuts a turn, and the stop row gets a lower id than the send row.
-  const chat = await queryOne(conn, `SELECT state, restart_pending FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
-  if (chat && Number(chat.restart_pending) === 1 && chat.state !== 'working') {
-    // 'stopped' has no process to stop (a stop there would post 'stopped' over the new send); 'working' keeps the flag.
-    if (chat.state === 'idle') await exec(conn, `INSERT INTO chat_commands (chat_id, kind, created_at) VALUES (?, 'stop', ?)`, [chatId, ctx.clock.now()]);
-    await exec(conn, `UPDATE chats SET restart_pending = 0 WHERE id = ?`, [chatId]);
-  }
-  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, created_at) VALUES (?, 'send', ?, ?, ?)`, [chatId, text, messageId, ctx.clock.now()]);
+  // A pending restart is marked on this send, and the runner decides when to act on it: it knows whether a turn is running,
+  // which the database cannot say reliably. The flag is cleared here, so only the first send after the change restarts.
+  const chat = await queryOne(conn, `SELECT restart_pending FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
+  const restart = chat && Number(chat.restart_pending) === 1 ? 1 : 0;
+  if (restart) await exec(conn, `UPDATE chats SET restart_pending = 0 WHERE id = ?`, [chatId]);
+  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, restart, created_at) VALUES (?, 'send', ?, ?, ?, ?)`, [chatId, text, messageId, restart, ctx.clock.now()]);
   const res = await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId]);
   return res.affectedRows > 0;
 }

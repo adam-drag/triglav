@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
-import { architectMessage } from './architect-refs.ts';
-import { sendFirstMessage } from './chat.ts';
+import { ALREADY_ASKED, sendFirstMessage } from './chat.ts';
 import { REPO_NAME } from './gate-check.ts';
 import { tx, type Ctx } from './context.ts';
 import { exec, parseJson, queryOne, type Conn } from './db.ts';
@@ -151,12 +150,18 @@ export async function createInitiative(ctx: Ctx, raw: unknown, home: string | un
   // The initiative stands without the message: if it cannot be sent, the room shows the error with Retry.
   let messageError: string | null = null;
   try {
-    await architectMessage(ctx, chatId, { text: DRAFT_TEXT_CREATE });
+    await sendFirstMessage(ctx, chatId, DRAFT_TEXT_CREATE);
   } catch (e) {
-    messageError = e instanceof Error ? e.message : String(e);
+    messageError = firstMessageError(e);
   }
   return { key, version: 1, chat_id: chatId, message_error: messageError };
 }
+
+/**
+ * The error to show for a first message that was not sent. A Retry that got in first has asked the Architect already, which
+ * is what the creation wanted, so it is no error (the initiative is visible to the Client before this send runs).
+ */
+const firstMessageError = (e: unknown) => (e instanceof Error && e.message === ALREADY_ASKED ? null : e instanceof Error ? e.message : String(e));
 
 /**
  * Retry of the first message (POST /api/initiatives/:key/draft). The text comes from the version 1 trigger of the
@@ -165,6 +170,8 @@ export async function createInitiative(ctx: Ctx, raw: unknown, home: string | un
 export async function requestDraft(ctx: Ctx, key: string) {
   const i = await initiativeByKey(ctx.pool, key);
   if (!i.chat_id) throw notFound(`Chat of initiative ${key}`);
+  // Once the design has moved on, the first-draft request no longer fits, and the room does not offer it.
+  if (i.current_version !== 1) throw conflict('The design has moved on from its first version. Write to the Architect in the chat.');
   const v1 = await versionOf(ctx.pool, i.id, 1);
   let text: string;
   if (v1.trigger_kind === 'create') text = DRAFT_TEXT_CREATE;
@@ -246,9 +253,9 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
   // The initiative stands without the message: if it cannot be sent, the room opens and the Client writes to the Architect.
   let messageError: string | null = null;
   try {
-    await architectMessage(ctx, made.chatId, { text });
+    await sendFirstMessage(ctx, made.chatId, text);
   } catch (e) {
-    messageError = e instanceof Error ? e.message : String(e);
+    messageError = firstMessageError(e);
   }
   return { key: made.key, version: 1, chat_id: made.chatId, message_error: messageError };
 }
@@ -257,7 +264,7 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
  * Sets, changes or clears one repository's GitHub slug (PUT /api/initiatives/:key/repos/:slug/github). It writes
  * initiatives.repos only: no design version. The initiative row is locked, so two saves do not lose one another. When the
  * value changed, the Architect chat is marked to restart: the runner writes the slugs into its MCP config at the process
- * start, so the next message stops an idle process first (queueSend in src/chat-queue.ts). A turn in progress is never cut.
+ * start, so the next message carries a restart mark (queueSend in src/chat-queue.ts) and the runner restarts the process after its turn, never during one.
  */
 export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github: string | null) {
   const next = githubOf(github, `Repository ${slug}: The GitHub repository`) ?? null;

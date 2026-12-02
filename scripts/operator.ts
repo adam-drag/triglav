@@ -34,7 +34,7 @@ export const IDLE_MS = 20 * 60_000;
 export type ArchitectStart = { key: string; title: string; model: string; effort: string; repos: InitiativeRepo[] };
 /** An image of the Client's message, as base64. `media_type` is the type read from its bytes (checkedImages). */
 export type ImageIn = { media_type: ImageType; data: string };
-export type OperatorCommand = { kind: string; chat_id: string; text: string; session_id: string | null; chat_kind?: 'architect'; architect?: ArchitectStart | null; images?: ImageIn[] };
+export type OperatorCommand = { kind: string; chat_id: string; text: string; session_id: string | null; chat_kind?: 'architect'; architect?: ArchitectStart | null; images?: ImageIn[]; restart?: boolean };
 export type OperatorEvent =
   | { type: 'session'; session_id: string }
   | { type: 'delta'; text: string }
@@ -219,6 +219,8 @@ type Chat = {
   sending: Promise<unknown>;
   /** An Architect chat: the only kind whose replies the server clears (replies_clear). */
   architect: boolean;
+  /** A message with `restart` reached a process that was mid-turn: it ends when that turn is over, so the next start reads the new settings. */
+  restartAfter?: boolean;
 };
 
 /** `home` bounds the repositories an Architect may read; `initiatives` is where their worktrees live (the runner sets both). */
@@ -286,7 +288,15 @@ export class OperatorChats {
     if (this.closing) return this.notRead(cmd);
     // A process that is being stopped takes no more messages: the next one starts a fresh process that resumes the conversation.
     const running = this.chats.get(cmd.chat_id);
-    if (running && !running.stopping) return this.deliver(cmd, running);
+    if (running && !running.stopping) {
+      // The server marks the first message after the Architect's settings changed. Only the runner knows whether a turn is
+      // running: an idle process is ended and this message starts a fresh one, a busy one is never cut, it ends after its turn.
+      if (cmd.restart && running.pending === 0) this.stop(cmd.chat_id);
+      else {
+        if (cmd.restart) running.restartAfter = true;
+        return this.deliver(cmd, running);
+      }
+    }
     let starting = this.starting.get(cmd.chat_id);
     // An Architect start that a Stop cancelled takes no more messages, before or after the Stop: the Client sends again.
     const cancel = this.cancels.get(cmd.chat_id);
@@ -432,7 +442,8 @@ export class OperatorChats {
           // A turn ends while a queued message still waits: a set of replies this turn offered may belong to that message. Only an
           // Architect chat has replies, and the server clears them on this event (Staff decision dec_85cf6613db960d63).
           if (chat.pending > 0 && chat.architect) this.emit(id, chat, { type: 'replies_clear' });
-          if (chat.pending === 0) {
+          if (chat.pending === 0 && chat.restartAfter) this.stop(id);
+          else if (chat.pending === 0) {
             this.emit(id, chat, { type: 'state', state: 'idle' });
             chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
           }

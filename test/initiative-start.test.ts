@@ -6,17 +6,17 @@ import { buildServer } from '../src/server.ts';
 import { asClient, createTestCtx, loginCookie, TEST_DB_URL, testServerKeys } from './helpers.ts';
 
 const failing = vi.hoisted(() => ({ next: null as string | null }));
-vi.mock('../src/architect-refs.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/architect-refs.ts')>();
+vi.mock('../src/chat.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/chat.ts')>();
   return {
     ...actual,
-    architectMessage: (...a: Parameters<typeof actual.architectMessage>) => {
+    sendFirstMessage: (...a: Parameters<typeof actual.sendFirstMessage>) => {
       if (failing.next) {
         const m = failing.next;
         failing.next = null;
         return Promise.reject(new Error(m));
       }
-      return actual.architectMessage(...a);
+      return actual.sendFirstMessage(...a);
     },
   };
 });
@@ -71,6 +71,13 @@ describe.skipIf(!TEST_DB_URL)('a new initiative asks its Architect to draft', ()
     expect((await chatOf(made.chat_id)).messages).toEqual([]);
   });
 
+  it('is no error when a Retry got in before the automatic first message', async () => {
+    // The initiative is visible before its first send runs: a Retry that wins the chat lock has asked the Architect already.
+    failing.next = 'The Architect has already been asked. Write to it in the chat.';
+    const made = await make(env, { title: 'Retry first' });
+    expect(made.message_error).toBeNull();
+  });
+
   it('refuses a GitHub slug that fails REPO_NAME, at create, naming the position and never the value', async () => {
     for (const bad of ['nope', 'o/.', 'o/..', '-x/y', 'a/b/c', 'secret-value with space/x']) {
       const msg = await refusal(make(env, { repos: [{ path: '/home/adam/workspace/app', base: 'main' }, { path: '/home/adam/workspace/b', base: 'main', github: bad }] }));
@@ -123,6 +130,15 @@ describe.skipIf(!TEST_DB_URL)('a new initiative asks its Architect to draft', ()
       expect(await refusal(requestDraft(env.ctx, made.key))).toMatch(/made from New job or from a report/);
     });
 
+    it('refuses Retry once the design is past version 1', async () => {
+      const made = await make(env, { title: 'Past v1' });
+      await exec(env.ctx.pool, 'UPDATE initiatives SET current_version = 2 WHERE `key` = ?', [made.key]);
+      await exec(env.ctx.pool, 'DELETE FROM chat_messages WHERE chat_id = ?', [made.chat_id]);
+      const { requestDraft } = await import('../src/initiative-create.ts');
+      expect(await refusal(requestDraft(env.ctx, made.key))).toMatch(/moved on from its first version/);
+      expect((await chatOf(made.chat_id)).messages).toHaveLength(0);
+    });
+
     it('sets, changes and clears a GitHub slug without a new design version', async () => {
       const app = buildServer(env.ctx, { ...(await testServerKeys()), webDir: '/nonexistent' });
       const cookie = await loginCookie(app);
@@ -171,35 +187,30 @@ describe.skipIf(!TEST_DB_URL)('a new initiative asks its Architect to draft', ()
       expect(await flagOf(made.chat_id)).toBe(0);
     });
 
-    it('queues a stop before the send when the process is idle, and clears the flag', async () => {
-      const made = await marked('Idle restart');
-      await setState(made.chat_id, 'idle');
+    const commands = async (id: string) => (await query(env.ctx.pool, 'SELECT kind, restart FROM chat_commands WHERE chat_id = ? ORDER BY id', [id])).map((c: any) => `${c.kind}:${Number(c.restart)}`);
+
+    it('marks the first send after the change with restart, whatever the state, and clears the flag', async () => {
+      for (const state of ['idle', 'working', 'stopped']) {
+        const made = await marked(`Restart ${state}`);
+        await setState(made.chat_id, state);
+        await sendChatMessage(env.ctx, made.chat_id, { text: 'hello' }, 'architect');
+        // The database state is not read, and no stop row is queued: the runner decides, because it knows if a turn is running.
+        expect(await commands(made.chat_id)).toEqual(['send:1']);
+        expect(await flagOf(made.chat_id)).toBe(0);
+        await sendChatMessage(env.ctx, made.chat_id, { text: 'again' }, 'architect');
+        expect(await commands(made.chat_id)).toEqual(['send:1', 'send:0']);
+      }
+    });
+
+    it('hands the runner the restart mark on the send command only', async () => {
+      const made = await marked('Restart handout');
+      await exec(env.ctx.pool, 'UPDATE chat_commands SET taken_at = NOW() WHERE chat_id <> ?', [made.chat_id]);
       await sendChatMessage(env.ctx, made.chat_id, { text: 'hello' }, 'architect');
-      expect(await kinds(made.chat_id)).toEqual(['stop', 'send']);
-      expect(await flagOf(made.chat_id)).toBe(0);
-      expect((await chatOf(made.chat_id)).state).toBe('working');
       await sendChatMessage(env.ctx, made.chat_id, { text: 'again' }, 'architect');
-      expect(await kinds(made.chat_id)).toEqual(['stop', 'send', 'send']);
-    });
-
-    it('clears the flag without a stop when the chat is stopped', async () => {
-      const made = await marked('Stopped restart');
-      await setState(made.chat_id, 'stopped');
-      await sendChatMessage(env.ctx, made.chat_id, { text: 'hello' }, 'architect');
-      expect(await kinds(made.chat_id)).toEqual(['send']);
-      expect(await flagOf(made.chat_id)).toBe(0);
-    });
-
-    it('keeps the flag while a turn is in progress, and restarts at the next idle message', async () => {
-      const made = await marked('Working restart');
-      await setState(made.chat_id, 'working');
-      await sendChatMessage(env.ctx, made.chat_id, { text: 'during' }, 'architect');
-      expect(await kinds(made.chat_id)).toEqual(['send']);
-      expect(await flagOf(made.chat_id)).toBe(1);
-      await setState(made.chat_id, 'idle');
-      await sendChatMessage(env.ctx, made.chat_id, { text: 'after' }, 'architect');
-      expect(await kinds(made.chat_id)).toEqual(['send', 'stop', 'send']);
-      expect(await flagOf(made.chat_id)).toBe(0);
+      const first: any = await nextCommand(env.ctx, 0);
+      const second: any = await nextCommand(env.ctx, 0);
+      expect(first.restart).toBe(true);
+      expect(second.restart).toBeUndefined();
     });
   });
 });
