@@ -4779,18 +4779,27 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
   const [nowMs, setNowMs] = useState(Date.now());
   useEffect(() => {
     let last = Date.now();
-    // Never twice within one period: showing the tab fetches only when the last tick is a full period old.
-    const bump = (minGap: number) => {
-      if (document.visibilityState === 'hidden' || Date.now() - last < minGap) return;
+    let timer = 0;
+    // One 10 s minimum gap for every fetch: each fetch restarts the timer, so the next tick is a full period later, and
+    // showing the tab fetches only when the last one is a full period old.
+    const bump = () => {
       last = Date.now();
       setNowMs(last);
       setTick((n) => n + 1);
+      clearTimeout(timer);
+      timer = window.setTimeout(onTimer, 10_000);
     };
-    const t = setInterval(() => bump(9_000), 10_000);
-    const shown = () => bump(10_000);
+    // A hidden tab lets the timer lapse; showing it fetches (its last fetch is old by then).
+    const onTimer = () => {
+      if (document.visibilityState !== 'hidden') bump();
+    };
+    const shown = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - last >= 10_000) bump();
+    };
+    timer = window.setTimeout(onTimer, 10_000);
     document.addEventListener('visibilitychange', shown);
     return () => {
-      clearInterval(t);
+      clearTimeout(timer);
       document.removeEventListener('visibilitychange', shown);
     };
   }, []);
@@ -4988,7 +4997,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
                       <span className="dash-name">
                         <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span>
                       </span>
-                      <WorkLine source={workSource} now={now} progress={map.data?.progress?.[a.id]} at={nowMs} />
+                      <WorkLine source={workSource} now={now} progress={map.data?.progress?.[a.id]} at={nowMs} role={a.role} presence={a.presence} />
                     </span>
                   </li>
                 );

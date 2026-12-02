@@ -22,13 +22,15 @@ async function register(count: number) {
   return list;
 }
 
-/** Agent 1 has only a progress note, agent 2 has neither, the rest have a long `now`. */
+/** Agent 1 has only a progress note, agent 2 has neither, agent 3 waits, agent 4 is quiet, the rest have a long `now`. */
 function mapBody(agents: SimAgent[]) {
   const at = new Date().toISOString();
   const now: Record<string, unknown> = {};
   const progress: Record<string, unknown> = {};
   agents.forEach((a, i) => {
-    if (i === 1) progress[a.id] = { note: `Progress note: ${LONG}`, at };
+    if (i === 3) now[a.id] = { at, doing: { text: 'Waiting for events', since: at, running: true }, recent: [] };
+    else if (i === 4) now[a.id] = { at: new Date(Date.now() - 15 * 60_000).toISOString(), recent: [] };
+    else if (i === 1) progress[a.id] = { note: `Progress note: ${LONG}`, at };
     else if (i !== 2) now[a.id] = { at, doing: { text: LONG, since: at, running: true }, recent: [] };
   });
   return { prs: [], copilot_waiting: [], now, progress };
@@ -52,8 +54,12 @@ for (const count of [1, 3, 6]) {
           const text = (await line.textContent())!;
           expect(await line.getAttribute('title')).toBe(text);
           if (i === 2) expect(text).toBe('Idle, no current work');
+          else if (i === 3) expect(text).toContain('Waiting for events');
+          else if (i === 4) expect(text).toMatch(/^Quiet for 1[45]m$/);
           else expect(text).toContain(i === 1 ? 'Progress note' : 'Reading the very long');
-          if (i !== 2) expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth), `line ${i} is cut`).toBe(true);
+          if (i === 3) await expect(row.locator('.dot')).toHaveClass(/now-waiting/);
+          if (i === 4) await expect(row.locator('.dot')).toHaveClass(/now-quiet/);
+          if (i !== 2 && i !== 3 && i !== 4) expect(await line.evaluate((el) => el.scrollWidth > el.clientWidth), `line ${i} is cut`).toBe(true);
         }
         const sizes = await page.evaluate(() => ({ s: document.documentElement.scrollWidth, c: document.documentElement.clientWidth }));
         expect(sizes.s).toBe(sizes.c);
@@ -99,28 +105,48 @@ test('home fetches /api/map once per tick, not on events, and not while hidden',
       (window as unknown as { __visibility: string }).__visibility = 'visible';
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (window as unknown as { __visibility: string }).__visibility });
     });
-    let calls = 0;
+    const times: number[] = [];
+    const calls = () => times.length;
     await page.route('**/api/map', (route) => {
-      calls++;
+      times.push(Date.now());
       return route.fulfill({ json: mapBody([agent!]) });
     });
     await openLive(page, '');
     await expect(page.getByTestId('work-line').first()).not.toHaveText('Loading current work');
-    expect(calls).toBe(1);
+    expect(calls()).toBe(1);
     // Registering agents raises stream events and changes Home's agent list at once; none of them may refetch the map.
     extra.push(...(await register(2)));
     await expect(page.getByTestId('home-agent')).toHaveCount(3);
-    expect(calls).toBe(1);
+    expect(calls()).toBe(1);
     // Showing the tab again right away does not poll either.
     await setVisibility(page, 'hidden');
     await setVisibility(page, 'visible');
-    expect(calls).toBe(1);
-    await expect.poll(() => calls, { timeout: 12_000 }).toBe(2);
-    // Hidden, the tick pauses: nothing is fetched over a full period.
+    expect(calls()).toBe(1);
+    await expect.poll(calls, { timeout: 12_000 }).toBe(2);
+    // Hidden over a period boundary: nothing is fetched while hidden, showing it just after the boundary fetches once,
+    // and the next fetch is a full period after that one.
     await setVisibility(page, 'hidden');
-    await page.waitForTimeout(11_000);
-    expect(calls).toBe(2);
+    await page.waitForTimeout(10_500);
+    expect(calls()).toBe(2);
+    await setVisibility(page, 'visible');
+    await expect.poll(calls).toBe(3);
+    await page.waitForTimeout(6_000);
+    expect(calls()).toBe(3);
+    await expect.poll(calls, { timeout: 8_000 }).toBe(4);
+    for (let i = 1; i < times.length; i++) expect(times[i]! - times[i - 1]!, `gap before fetch ${i + 1}`).toBeGreaterThanOrEqual(9_900);
   } finally {
     await leave([agent!, ...extra]);
+  }
+});
+
+test('a researcher with no current work shows its run state', async ({ page }) => {
+  const researcher = await SimAgent.register({ role: 'researcher', nickname: `research-${Math.random().toString(36).slice(2, 6)}`, focus: 'e2e' });
+  try {
+    await page.route('**/api/map', (route) => route.fulfill({ json: { prs: [], copilot_waiting: [], now: {}, progress: {} } }));
+    await openLive(page, '');
+    const row = page.getByTestId('home-agent').filter({ has: page.locator(`a[href="#/agents/${researcher.id}"]`) });
+    await expect(row.getByTestId('work-line')).toHaveText('Research run in progress');
+  } finally {
+    await leave([researcher]);
   }
 });
