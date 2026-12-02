@@ -426,6 +426,50 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
     }
   });
 
+  it('restarts an Architect on stop then send: the new process reads the new GitHub slug and the chat ends up working', async () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'triglav-arch-restart-')));
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...a], { cwd, encoding: 'utf8' });
+    mkdirSync(join(home, 'origin'));
+    git(join(home, 'origin'), 'init', '-q');
+    writeFileSync(join(home, 'origin', 'a.txt'), 'a\n');
+    git(join(home, 'origin'), 'add', 'a.txt');
+    git(join(home, 'origin'), 'commit', '-qm', 'one');
+    git(home, 'clone', '-q', join(home, 'origin'), 'app');
+    git(join(home, 'app'), 'remote', 'set-url', 'origin', 'ssh://example.invalid/r');
+    const saved = { ssh: process.env.GIT_SSH_COMMAND, cfg: process.env.GIT_CONFIG_GLOBAL };
+    process.env.GIT_SSH_COMMAND = 'false;:';
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+    try {
+      const triglav = await fakeTriglav();
+      const { bin, runs, received } = fakeClaude();
+      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {}, home, initiatives: join(home, 'initiatives') });
+      const architect = (github?: string) => ({ key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [{ slug: 'app', path: join(home, 'app'), base: 'main', ...(github ? { github } : {}) }] });
+      const msg = (text: string, github?: string) => ({ ...send(text), chat_kind: 'architect' as const, architect: architect(github) });
+      const githubOf = (content: string) => (JSON.parse(JSON.parse(content).mcpServers.host.env.ARCHITECT_HOST_REPOS) as { github: string | null }[])[0]!.github;
+      chats.handle(msg('one'));
+      await until(() => received().some((r) => r.text.includes('one')));
+      // What the server queues after a slug change: a stop, then the message with the new settings.
+      chats.stop(CHAT);
+      chats.handle(msg('two', 'acme/app'));
+      await until(() => received().some((r) => r.text.includes('two')));
+      expect(runs()).toHaveLength(2);
+      expect(githubOf(runs()[0]!.content)).toBeNull();
+      expect(githubOf(runs()[1]!.content)).toBe('acme/app');
+      expect(received().find((r) => r.text.includes('two'))!.pid).toBe(runs()[1]!.pid);
+      expect(received().filter((r) => r.text.includes('two'))).toHaveLength(1);
+      // The old process may report stopped while the new one starts; delivering the message to the new one makes the chat working again.
+      await new Promise((r) => setTimeout(r, 400));
+      const states = triglav.bodies.flatMap((b) => ((JSON.parse(b) as { events?: { type: string; state?: string }[] }).events ?? []).filter((e) => e.type === 'state').map((e) => e.state));
+      expect(states[states.length - 1]).toBe('working');
+      chats.stop(CHAT);
+    } finally {
+      for (const [k, v] of [['GIT_SSH_COMMAND', saved.ssh], ['GIT_CONFIG_GLOBAL', saved.cfg]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  });
+
   it('spawns nothing for a start whose token arrives after a Stop or during shutdown, and revokes that token', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'triglav-arch-late-')));
     const triglav = await fakeTriglav(300);

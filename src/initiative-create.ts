@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { architectMessage } from './architect-refs.ts';
+import { sendFirstMessage } from './chat.ts';
+import { REPO_NAME } from './gate-check.ts';
 import { tx, type Ctx } from './context.ts';
-import { exec, queryOne, type Conn } from './db.ts';
+import { exec, parseJson, queryOne, type Conn } from './db.ts';
 import { checkDoc, DesignError, DOC_FORMAT, MAX_BODY, type Doc } from './design.ts';
-import { insertInitiative, keyTaken, RepoSchema, type NewInitiative, type Repo } from './initiatives.ts';
+import { initiativeByKey, insertInitiative, keyTaken, RepoSchema, versionOf, type NewInitiative, type Repo } from './initiatives.ts';
 import { checkRepoPath } from './job-requests.ts';
 import { closeResearchJob, lockJob } from './jobs.ts';
 import { AppError, assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
@@ -31,6 +33,8 @@ const RepoInput = z
     path: z.string(),
     base: z.string().max(200),
     slug: z.string().max(100).optional(),
+    // Checked with REPO_NAME in reposOf, which names the repository's position and never the value.
+    github: z.string().max(200).optional(),
   })
   .strict();
 
@@ -79,6 +83,21 @@ function freeSlug(folder: string, taken: Set<string>): string {
   }
 }
 
+/** The GitHub slug of a repository as stored: empty means none; anything else must be owner/name. The value is never echoed. */
+export function githubOf(value: string | null | undefined, who: string): string | undefined {
+  const v = value?.trim();
+  if (!v) return undefined;
+  if (!REPO_NAME.test(v)) throw invalid(`${who} must be owner/name, for example acme/app.`);
+  return v;
+}
+
+/** The first message to the Architect of a project from the New job form. Chosen here, never by the browser. */
+export const DRAFT_TEXT_CREATE = 'Draft the design of this initiative from T-brief. Read the code of its repositories first, then propose the design as a revision: the decisions, the open decisions, the waves and the job cards.';
+/** The same for a project from a research report; `source` names the report version. */
+export const draftTextResearch = (source: string) =>
+  `Draft the design of this initiative from ${source}. Read the whole report with read_report, then propose the design as a revision: the decisions, the open questions, the contracts, the waves and the job cards. Cite the report where it gives the reason.`;
+const researchSource = (ident: string, version: number) => `version ${version} of the report of research job ${ident}`;
+
 /** Runs one repository's checks and names its position in any refusal, never its path or its value. */
 function atRepo<T>(index: number, check: () => T): T {
   try {
@@ -105,7 +124,7 @@ export function reposOf(rows: CreateInput['repos'], home: string | undefined): R
       const path = checkRepoPath(row.path, home);
       if (root !== undefined && (path === root || !path.startsWith(`${root}/`))) throw invalid('The path must be inside the home folder (ORCH_HOST_HOME).');
       const slug = row.slug ?? freeSlug(path, taken);
-      return RepoSchema.parse({ slug, path, base: row.base });
+      return RepoSchema.parse({ slug, path, base: row.base, github: githubOf(row.github, 'The GitHub repository') });
     }),
   );
 }
@@ -129,7 +148,32 @@ export async function createInitiative(ctx: Ctx, raw: unknown, home: string | un
   const repos = reposOf(input.repos, home);
   const doc = skeletonOf(input.title, input.prompt);
   const { key, chatId } = await tx(ctx, (conn) => insertWithKey(conn, ctx, { title: input.title, repos, doc, trigger: 'create', triggerRef: null, summary: 'Created from the New job form' }));
-  return { key, version: 1, chat_id: chatId };
+  // The initiative stands without the message: if it cannot be sent, the room shows the error with Retry.
+  let messageError: string | null = null;
+  try {
+    await architectMessage(ctx, chatId, { text: DRAFT_TEXT_CREATE });
+  } catch (e) {
+    messageError = e instanceof Error ? e.message : String(e);
+  }
+  return { key, version: 1, chat_id: chatId, message_error: messageError };
+}
+
+/**
+ * Retry of the first message (POST /api/initiatives/:key/draft). The text comes from the version 1 trigger of the
+ * initiative; any other initiative is refused. sendFirstMessage refuses a chat that already has a message, under the chat lock.
+ */
+export async function requestDraft(ctx: Ctx, key: string) {
+  const i = await initiativeByKey(ctx.pool, key);
+  if (!i.chat_id) throw notFound(`Chat of initiative ${key}`);
+  const v1 = await versionOf(ctx.pool, i.id, 1);
+  let text: string;
+  if (v1.trigger_kind === 'create') text = DRAFT_TEXT_CREATE;
+  else if (v1.trigger_kind === 'research') {
+    const m = /^(.+)@v(\d+)$/.exec(v1.trigger_ref ?? '');
+    const job = m ? await queryOne(ctx.pool, 'SELECT linear_identifier FROM jobs WHERE id = ?', [m[1]]) : undefined;
+    text = draftTextResearch(m && job ? researchSource(String(job.linear_identifier), Number(m[2])) : 'the linked research report');
+  } else throw conflict('Only a project made from New job or from a report is drafted by the Architect on request.');
+  return sendFirstMessage(ctx, i.chat_id, text);
 }
 
 /**
@@ -176,7 +220,7 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
   if (!report) throw notFound(`Version ${input.version} of the report of job ${jobId}`);
   const repos = reposOf([{ path: String(job.repo_path), base: String(job.base_branch) }, ...input.repos], home);
   if (new Set(repos.map((r) => r.path)).size !== repos.length) throw invalid('A repository is listed twice.');
-  const source = `version ${input.version} of the report of research job ${job.linear_identifier}`;
+  const source = researchSource(String(job.linear_identifier), input.version);
   const brief = [
     `This initiative starts from ${source}: ${job.title}. The report is linked to this initiative: read it with read_report.`,
     `Summary of the report:\n${report.summary}`,
@@ -198,7 +242,7 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
     await closeResearchJob(conn, ctx, jobId, `Initiative started: ${ini.key} (${input.title}).`);
     return ini;
   });
-  const text = `Draft the design of this initiative from ${source}. Read the whole report with read_report, then propose the design as a revision: the decisions, the open questions, the contracts, the waves and the job cards. Cite the report where it gives the reason.`;
+  const text = draftTextResearch(source);
   // The initiative stands without the message: if it cannot be sent, the room opens and the Client writes to the Architect.
   let messageError: string | null = null;
   try {
@@ -207,4 +251,29 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
     messageError = e instanceof Error ? e.message : String(e);
   }
   return { key: made.key, version: 1, chat_id: made.chatId, message_error: messageError };
+}
+
+/**
+ * Sets, changes or clears one repository's GitHub slug (PUT /api/initiatives/:key/repos/:slug/github). It writes
+ * initiatives.repos only: no design version. The initiative row is locked, so two saves do not lose one another. When the
+ * value changed, the Architect chat is marked to restart: the runner writes the slugs into its MCP config at the process
+ * start, so the next message stops an idle process first (queueSend in src/chat-queue.ts). A turn in progress is never cut.
+ */
+export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github: string | null) {
+  const next = githubOf(github, 'The GitHub repository') ?? null;
+  return tx(ctx, async (conn) => {
+    const r = await queryOne(conn, 'SELECT id, repos, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
+    if (!r) throw notFound(`Initiative ${key}`);
+    const repos = parseJson<Repo[]>(r.repos);
+    const at = repos.find((x) => x.slug === slug);
+    if (!at) throw notFound(`Repository ${slug} of initiative ${key}`);
+    const changed = (at.github ?? null) !== next;
+    if (changed) {
+      if (next === null) delete at.github;
+      else at.github = next;
+      await exec(conn, 'UPDATE initiatives SET repos = ?, updated_at = ? WHERE id = ?', [JSON.stringify(repos), ctx.clock.now(), r.id]);
+      if (r.chat_id) await exec(conn, 'UPDATE chats SET restart_pending = 1 WHERE id = ?', [r.chat_id]);
+    }
+    return { ok: true, slug, github: next, changed };
+  });
 }

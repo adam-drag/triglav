@@ -35,7 +35,7 @@ import { architectMessage, MAX_REFS, RefSchema } from './architect-refs.ts';
 import { architectImage, ARCHITECT_BODY_LIMIT, decodeImages } from './chat-images.ts';
 import { MAX_IMAGES, MAX_IMAGE_B64 } from './image-types.ts';
 import { getInitiative, importInitiative, initiativeByKey, keepGateMet, listInitiatives, revisionView, versionDiff, versionMarkdown } from './initiatives.ts';
-import { createInitiative, createInitiativeFromReport } from './initiative-create.ts';
+import { createInitiative, createInitiativeFromReport, requestDraft, setRepoGithub } from './initiative-create.ts';
 import { linkReport, reportsOfInitiative, unlinkReport } from './initiative-reports.ts';
 import { cardJobs, dismissCardChange, markGate, previewStart, recordGateOutput, startCard, startMilestone } from './initiative-jobs.ts';
 import { recordPrOutput } from './architect-wake.ts';
@@ -604,6 +604,12 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // New initiative from the New job form (C-create): the server makes the key and version 1. A Client-session route (not in
   // OPEN_API_ROUTES), so an agent or the runner cannot call it.
   app.post('/api/initiatives/new', async (req) => createInitiative(ctx, req.body));
+  // Retry of the Architect's first message; refused when the chat has any message. Client session only.
+  app.post('/api/initiatives/:key/draft', async (req) => requestDraft(ctx, keyParam(req)));
+  // One repository's GitHub slug (null or "" clears it). A setting, not a design version. Client session only.
+  app.put('/api/initiatives/:key/repos/:slug/github', async (req) =>
+    setRepoGithub(ctx, keyParam(req), (req.params as { slug: string }).slug, z.object({ github: z.string().max(200).nullable() }).strict().parse(req.body).github),
+  );
   app.get('/api/initiatives/:key', async (req) => {
     const v = (req.query as { version?: string }).version;
     return getInitiative(ctx, keyParam(req), v ? z.coerce.number().int().min(1).parse(v) : undefined);

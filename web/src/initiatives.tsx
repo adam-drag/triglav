@@ -1,7 +1,7 @@
 // Initiatives (docs/plans/initiative-room.md): the list, and the room of one initiative with its versioned design, its
 // history and the Architect chat. Block text and the Architect's replies are rendered with the safe markdown renderer
 // (no raw HTML, no images, only http(s) and in-app links).
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { fmt, get, post, useData, type Json } from './api.ts';
 import { ARCHITECT_CHATS, ChatComposer, ChatLog, markdown, useAction, useChat, type BlockLinks } from './chat.tsx';
 import { citedLine, MAX_QUOTE, mergedGatesOf, mergedSourcesOf, popoverAt, quotableIn, quotableWhole, stepParts } from './initiative-view.ts';
@@ -28,6 +28,108 @@ type Merged = { url: string | null; merged_at: string; source: string };
 const MergedContext = createContext<Record<string, Merged[]>>(Object.create(null));
 /** The merged checks of each card whose own job merged, keyed by that card: its PR and merge date (phase 5, Staff msg 5562). */
 const SourceMergeContext = createContext<Record<string, Merged[]>>(Object.create(null));
+
+/**
+ * A failed first message of a new project (message_error of the create routes) outlives the page change in sessionStorage,
+ * keyed by initiative, so the room can show it with Retry. A reload clears nothing, but the room also shows the plain note
+ * when the chat has no message, so a lost value (storage off, a new tab) still ends in a Retry.
+ */
+const draftErrorKey = (k: string) => `triglav.draft-error.${k}`;
+export function rememberDraftError(k: string, message: string | null | undefined) {
+  try {
+    if (message) sessionStorage.setItem(draftErrorKey(k), message);
+  } catch {
+    // A browser without storage shows the note below instead.
+  }
+}
+function readDraftError(k: string): string | null {
+  try {
+    return sessionStorage.getItem(draftErrorKey(k));
+  } catch {
+    return null;
+  }
+}
+function clearDraftError(k: string) {
+  try {
+    sessionStorage.removeItem(draftErrorKey(k));
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+/** The note of a new project's first draft: not asked yet (with Retry), or being drafted now. Nothing once the Architect has talked. */
+function DraftNote({ k, draftable, chat }: { k: string; draftable: boolean; chat: { loaded: boolean; messages: unknown[]; state: string | null } }) {
+  const act = useAction();
+  const [stored, setStored] = useState<string | null>(() => readDraftError(k));
+  if (!draftable || !chat.loaded) return null;
+  if (chat.messages.length === 0) {
+    const retry = async () => {
+      if (await act.run(() => post(`/api/initiatives/${k}/draft`, {}))) {
+        clearDraftError(k);
+        setStored(null);
+      }
+    };
+    return (
+      <div className="draft-note" data-testid="draft-retry-note">
+        {(act.error || stored) && <p className="field-error" data-testid="draft-error">The Architect could not be asked: {act.error ?? stored}</p>}
+        <p className="muted">The Architect has not been asked to draft the design yet.</p>
+        <button type="button" data-testid="draft-retry" disabled={act.busy} onClick={retry}>
+          {act.busy ? 'Asking...' : 'Retry'}
+        </button>
+      </div>
+    );
+  }
+  if (chat.state === 'working') return <p className="muted draft-note" data-testid="draft-working">The Architect is drafting the design. Its proposal will come here as a change for you to Confirm.</p>;
+  return null;
+}
+
+/** Each repository of the initiative: slug, path and base read-only, and the GitHub slug the Client can set, change or clear. */
+function ReposPanel({ k, repos, onSaved }: { k: string; repos: Json[]; onSaved: () => void }) {
+  return (
+    <section className="repos-panel" data-testid="repos-panel" aria-label="Repositories">
+      <h3>Repositories</h3>
+      <p className="muted">The GitHub repository is what the Architect reads pull requests and checks from. The slug, path and base branch cannot be changed here.</p>
+      {repos.map((r) => (
+        <RepoSettings key={r.slug} k={k} repo={r} onSaved={onSaved} />
+      ))}
+    </section>
+  );
+}
+
+function RepoSettings({ k, repo, onSaved }: { k: string; repo: Json; onSaved: () => void }) {
+  const act = useAction();
+  const [value, setValue] = useState<string>(repo.github ?? '');
+  const [saved, setSaved] = useState(false);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaved(false);
+    const ok = await act.run(() => post(`/api/initiatives/${k}/repos/${encodeURIComponent(repo.slug)}/github`, { github: value.trim() === '' ? null : value.trim() }, 'PUT'));
+    if (ok) {
+      setSaved(true);
+      onSaved();
+    }
+  };
+  return (
+    <form className="repo-settings" data-testid="repo-settings" onSubmit={save}>
+      <div>
+        <strong data-testid="repo-settings-slug">{repo.slug}</strong> <span className="muted">{repo.path} on {repo.base}</span>
+      </div>
+      <label className="field-label">
+        GitHub repository (optional, owner/name)
+        <input data-testid="repo-settings-github" value={value} placeholder="acme/app" onChange={(e) => (setValue(e.target.value), setSaved(false))} />
+      </label>
+      <button data-testid="repo-settings-save" disabled={act.busy}>
+        {act.busy ? 'Saving...' : 'Save'}
+      </button>
+      {saved && (
+        <p className="muted" role="status" data-testid="repo-settings-saved">
+          Saved. The Architect uses it from its next start. If it is running now, your next message restarts it.
+        </p>
+      )}
+      {act.error && <p className="field-error" data-testid="repo-settings-error">{act.error}</p>}
+    </form>
+  );
+}
 
 /** The initiatives page: the cards App draws as children (with progress and what waits), and the import form. */
 export function InitiativesPage({ children }: { children: ReactNode }) {
@@ -1544,7 +1646,7 @@ function storedWidth(): ArchitectWidth {
  * when a message or a Confirm card arrived since the pane was last open. The chat stays loaded in every width, so the dot
  * and the room's reload on a card work while it is folded.
  */
-function ArchitectPane({ chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
+function ArchitectPane({ k, draftable, chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { k: string; draftable: boolean; chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
   const chat = useChat(chatId, ARCHITECT_CHATS);
   // What the Client has seen: the chat as first loaded, then everything up to the last time the pane was open. Only a
   // message or a card that arrives after that lights the rail's dot.
@@ -1602,6 +1704,7 @@ function ArchitectPane({ chatId, width, pane, onWidth, onDecided, chips, onRemov
           </div>
         </div>
         <p className="muted architect-note">The Architect reads this design and the code at origin. A change it proposes waits for your Confirm.</p>
+        <DraftNote k={k} draftable={draftable} chat={chat} />
         <ChatLog chatId={chatId} chat={chat} who="The Architect" onDecided={onDecided} reply={reply} blocks={blocks} showKey={`${width}:${pane}`} empty={<p className="muted chat-empty">Ask the Architect about the design, or tell it what changed.</p>} />
       {chips.length > 0 && (
         <ul className="quote-chips" data-testid="quote-chips" aria-label="References">
@@ -1642,6 +1745,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
   const [shown, setShown] = useState<number | null>(null);
   const [nudge, setNudge] = useState(0);
   const [chips, setChips] = useState<Chip[]>([]);
+  const [showRepos, setShowRepos] = useState(false);
   // A block name clicked in the chat: its tab and the design pane open, and that tab shows the block (DesignTab opens its
   // row, PlanTab picks the card or shows the wave) and clears the target.
   const [target, setTarget] = useState<string | null>(null);
@@ -1754,8 +1858,12 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
               <a className="link" data-testid="download-markdown" href={`/api/initiatives/${k}/versions/${data.version.version}/markdown`}>
                 Download as markdown
               </a>
+              <button type="button" data-testid="repos-open" aria-pressed={showRepos} onClick={() => setShowRepos((v) => !v)}>
+                Repositories
+              </button>
               <AutoModeSwitch k={k} view={autoView} onChanged={autoChanged} />
             </div>
+            {showRepos && <ReposPanel k={k} repos={i.repos} onSaved={reload} />}
             {autoView?.on && (
               <p className="auto-banner" data-testid="auto-banner">
                 Auto mode: the Architect decides low-risk blockers for you until {fmt(autoView.until ?? '')}. Anything that changes scope, data, security, billing or what users see still comes to you.
@@ -1820,6 +1928,8 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
               </div>
               {i.chat_id && (
                 <ArchitectPane
+                  k={k}
+                  draftable={i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research')}
                   chatId={i.chat_id}
                   blocks={{
                     ids: new Set((data.version.doc.blocks as Json[]).map((b) => b.id as string)),

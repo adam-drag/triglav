@@ -2,7 +2,7 @@ import { tx, type Ctx } from './context.ts';
 import { publish, publishReplies, queueSend } from './chat-queue.ts';
 import { exec, parseJson, query, queryOne, withTx, type Conn } from './db.ts';
 import { imageIdsOf, imagesOf, storeImages, type ChatImage } from './chat-images.ts';
-import { invalid, newId, newSecret, notFound, sha256 } from './lib.ts';
+import { conflict, invalid, newId, newSecret, notFound, sha256 } from './lib.ts';
 import { initiativeById } from './initiatives.ts';
 import { effectiveRoleModel, fallbackFor } from './models.ts';
 import { recordClaudeUsage } from './telemetry.ts';
@@ -47,8 +47,9 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
   const at = ctx.clock.now();
   const stored = await addMessage(conn, ctx, chatId, 'client', text);
   const imageIds = await storeImages(conn, chatId, stored.id, images, at);
-  await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
+  // queueSend reads the state first (a pending restart stops only an idle process), so working is set after it.
   const cleared = await queueSend(conn, ctx, chatId, text, stored.id);
+  await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
   return { message: { ...stored, images: imageIds } as ChatMessage, cleared };
 }
 
@@ -59,8 +60,8 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
 export async function notifyOperator(ctx: Ctx, chatId: string, visible: string, toOperator: string) {
   const { message, cleared } = await tx(ctx, async (conn) => {
     const m = await addMessage(conn, ctx, chatId, 'system', visible);
-    await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
     const cleared = await queueSend(conn, ctx, chatId, toOperator);
+    await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
     return { message: m, cleared };
   });
   publish(chatId, { type: 'message', message });
@@ -109,6 +110,22 @@ export async function sendChatMessage(ctx: Ctx, chatId: string, input: { text: s
   const { message, cleared } = await tx(ctx, async (conn) => {
     await chatOfKind(conn, chatId, kind, true);
     return ask(conn, ctx, chatId, text, images);
+  });
+  publish(chatId, { type: 'message', message });
+  if (cleared) publishReplies(chatId, null);
+  publish(chatId, { type: 'state', state: 'working' });
+  return { ok: true };
+}
+
+/**
+ * The Client's first message to an Architect chat, sent at most once: the chat row is locked and the send is refused when the
+ * chat already has any message, so two clicks of Retry cannot both send. The caller chooses the text on the server.
+ */
+export async function sendFirstMessage(ctx: Ctx, chatId: string, text: string) {
+  const { message, cleared } = await tx(ctx, async (conn) => {
+    await chatOfKind(conn, chatId, 'architect', true);
+    if (await queryOne(conn, `SELECT id FROM chat_messages WHERE chat_id = ? LIMIT 1`, [chatId])) throw conflict('The Architect has already been asked. Write to it in the chat.');
+    return ask(conn, ctx, chatId, text);
   });
   publish(chatId, { type: 'message', message });
   if (cleared) publishReplies(chatId, null);
