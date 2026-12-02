@@ -60,10 +60,9 @@ function clearDraftError(k: string) {
 /**
  * The note of a new project's first draft: not asked yet (with Retry), or being drafted now. It sits in the room's main column,
  * not in the Architect pane, because the pane starts as a rail and the Client must see a failed first send without opening it.
- * It reads the chat itself, so it follows the chat's messages and state live.
+ * It shares the room's one chat stream with the Architect pane.
  */
-function DraftBanner({ k, chatId }: { k: string; chatId: string }) {
-  const chat = useChat(chatId, ARCHITECT_CHATS);
+function DraftBanner({ k, chat }: { k: string; chat: ReturnType<typeof useChat> }) {
   const act = useAction();
   const [stored, setStored] = useState<string | null>(() => readDraftError(k));
   if (!chat.loaded) return null;
@@ -1651,8 +1650,7 @@ function storedWidth(): ArchitectWidth {
  * when a message or a Confirm card arrived since the pane was last open. The chat stays loaded in every width, so the dot
  * and the room's reload on a card work while it is folded.
  */
-function ArchitectPane({ chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
-  const chat = useChat(chatId, ARCHITECT_CHATS);
+function ArchitectPane({ chat, chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chat: ReturnType<typeof useChat>; chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
   // What the Client has seen: the chat as first loaded, then everything up to the last time the pane was open. Only a
   // message or a card that arrives after that lights the rail's dot.
   const activity = chat.messages.length + Object.keys(chat.actions).length;
@@ -1782,6 +1780,8 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
     return () => document.removeEventListener('keydown', onKey);
   }, []);
   const { data, error, reload } = useData<Json>(`/api/initiatives/${k}${shown ? `?version=${shown}` : ''}`, version + nudge);
+  // The room's one chat stream: the Architect pane and the drafting banner both read it.
+  const chat = useChat(data?.initiative?.chat_id ?? undefined, ARCHITECT_CHATS);
   // The current version's cards and their merged checks (the Design tab reads the PR and the date from them).
   const jobs = useData<Json>(`/api/initiatives/${k}/jobs`, version + nudge);
   // A merged check is recorded without an event, so the Design tab's merge lines are read again every 30 s.
@@ -1883,7 +1883,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
             </nav>
             <div className={`room-body arch-${i.chat_id ? width : 'none'}`}>
               <div className="room-main">
-                {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chatId={i.chat_id} />}
+                {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chat={chat} />}
                 {inbox?.(open, version + nudge)}
                 <nav className="subtabs" aria-label="Room">
                   <a href={`#/initiatives/${k}`} aria-current={tab === 'design' ? 'page' : undefined} data-testid="tab-design" onClick={(e) => (e.preventDefault(), setTab('design'))}>
@@ -1933,6 +1933,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
               </div>
               {i.chat_id && (
                 <ArchitectPane
+                  chat={chat}
                   chatId={i.chat_id}
                   blocks={{
                     ids: new Set((data.version.doc.blocks as Json[]).map((b) => b.id as string)),
