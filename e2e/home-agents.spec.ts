@@ -116,7 +116,7 @@ test('home fetches /api/map once per tick, not on events, and not while hidden',
     expect(calls()).toBe(1);
     // Registering agents raises stream events and changes Home's agent list at once; none of them may refetch the map.
     extra.push(...(await register(2)));
-    await expect(page.getByTestId('home-agent')).toHaveCount(3);
+    for (const a of [agent!, ...extra]) await expect(page.locator(`a[href="#/agents/${a.id}"]`)).toBeVisible();
     expect(calls()).toBe(1);
     // Showing the tab again right away does not poll either.
     await setVisibility(page, 'hidden');
