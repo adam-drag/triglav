@@ -388,7 +388,8 @@ header .notify:disabled { opacity: 0.6; }
 .dash-list .dash-name { display: flex; gap: 6px; min-width: 0; }
 .dash-list .dash-name a { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dash-list .dash-name .muted { flex: none; }
-.dash-list .work-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* WorkLine carries its own one-line ellipsis, so it works outside the Agents list too. */
+.work-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dash-facts { margin: 0; }
 .dash-facts > div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .dash-facts dt, .dash-facts dd { margin: 0; }
