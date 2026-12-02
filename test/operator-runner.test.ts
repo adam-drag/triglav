@@ -453,8 +453,12 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
       const msg = (text: string, github?: string, restart = false): OperatorCommand => ({ ...send(text), chat_kind: 'architect' as const, architect: architect(github), ...(restart ? { restart: true } : {}) });
       const githubOf = (content: string) => (JSON.parse(JSON.parse(content).mcpServers.host.env.ARCHITECT_HOST_REPOS) as { github: string | null }[])[0]!.github;
       const states = () => triglav.bodies.flatMap((b) => ((JSON.parse(b) as { events?: { type: string; state?: string }[] }).events ?? []).filter((e) => e.type === 'state').map((e) => e.state));
-      await fn({ chats, triglav, runs, received, msg, githubOf, states });
-      chats.stop(CHAT);
+      try {
+        await fn({ chats, triglav, runs, received, msg, githubOf, states });
+      } finally {
+        // Also when an assertion fails: the fake processes and their config files must not outlive the test.
+        await chats.shutdown();
+      }
     } finally {
       for (const [k, v] of [['GIT_SSH_COMMAND', saved.ssh], ['GIT_CONFIG_GLOBAL', saved.cfg]] as const) {
         if (v === undefined) delete process.env[k];

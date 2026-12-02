@@ -60,13 +60,14 @@ function clearDraftError(k: string) {
 /**
  * The note of a new project's first draft: not asked yet (with Retry), or being drafted now. It sits in the room's main column,
  * not in the Architect pane, because the pane starts as a rail and the Client must see a failed first send without opening it.
- * It shares the room's one chat stream with the Architect pane.
+ * It reads a summary the Architect pane reports (the pane owns the room's one chat stream), so a streamed word does not render the room.
  */
-function DraftBanner({ k, chat }: { k: string; chat: ReturnType<typeof useChat> }) {
+type ChatSummary = { loaded: boolean; empty: boolean; working: boolean };
+function DraftBanner({ k, chat }: { k: string; chat: ChatSummary }) {
   const act = useAction();
   const [stored, setStored] = useState<string | null>(() => readDraftError(k));
   if (!chat.loaded) return null;
-  if (chat.messages.length === 0) {
+  if (chat.empty) {
     const retry = async () => {
       if (await act.run(() => post(`/api/initiatives/${k}/draft`, {}))) {
         clearDraftError(k);
@@ -83,7 +84,7 @@ function DraftBanner({ k, chat }: { k: string; chat: ReturnType<typeof useChat> 
       </div>
     );
   }
-  if (chat.state === 'working') return <p className="muted draft-note" data-testid="draft-working">The Architect is drafting the design. Its proposal will come here as a change for you to Confirm.</p>;
+  if (chat.working) return <p className="muted draft-note" data-testid="draft-working">The Architect is drafting the design. Its proposal will come here as a change for you to Confirm.</p>;
   return null;
 }
 
@@ -1650,7 +1651,12 @@ function storedWidth(): ArchitectWidth {
  * when a message or a Confirm card arrived since the pane was last open. The chat stays loaded in every width, so the dot
  * and the room's reload on a card work while it is folded.
  */
-function ArchitectPane({ chat, chatId, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chat: ReturnType<typeof useChat>; chatId: string; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
+function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chatId: string; onSummary: (s: ChatSummary) => void; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
+  const chat = useChat(chatId, ARCHITECT_CHATS);
+  // The drafting banner outside this pane needs three values; they change rarely, unlike the streamed text.
+  const empty = chat.messages.length === 0;
+  const working = chat.state === 'working';
+  useEffect(() => onSummary({ loaded: chat.loaded, empty, working }), [chat.loaded, empty, working]);
   // What the Client has seen: the chat as first loaded, then everything up to the last time the pane was open. Only a
   // message or a card that arrives after that lights the rail's dot.
   const activity = chat.messages.length + Object.keys(chat.actions).length;
@@ -1780,8 +1786,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
     return () => document.removeEventListener('keydown', onKey);
   }, []);
   const { data, error, reload } = useData<Json>(`/api/initiatives/${k}${shown ? `?version=${shown}` : ''}`, version + nudge);
-  // The room's one chat stream: the Architect pane and the drafting banner both read it.
-  const chat = useChat(data?.initiative?.chat_id ?? undefined, ARCHITECT_CHATS);
+  const [chatSummary, setChatSummary] = useState<ChatSummary>({ loaded: false, empty: true, working: false });
   // The current version's cards and their merged checks (the Design tab reads the PR and the date from them).
   const jobs = useData<Json>(`/api/initiatives/${k}/jobs`, version + nudge);
   // A merged check is recorded without an event, so the Design tab's merge lines are read again every 30 s.
@@ -1883,7 +1888,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
             </nav>
             <div className={`room-body arch-${i.chat_id ? width : 'none'}`}>
               <div className="room-main">
-                {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chat={chat} />}
+                {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chat={chatSummary} />}
                 {inbox?.(open, version + nudge)}
                 <nav className="subtabs" aria-label="Room">
                   <a href={`#/initiatives/${k}`} aria-current={tab === 'design' ? 'page' : undefined} data-testid="tab-design" onClick={(e) => (e.preventDefault(), setTab('design'))}>
@@ -1933,7 +1938,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
               </div>
               {i.chat_id && (
                 <ArchitectPane
-                  chat={chat}
+                  onSummary={setChatSummary}
                   chatId={i.chat_id}
                   blocks={{
                     ids: new Set((data.version.doc.blocks as Json[]).map((b) => b.id as string)),
