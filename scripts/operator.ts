@@ -301,6 +301,8 @@ export class OperatorChats {
     // An Architect start that a Stop cancelled takes no more messages, before or after the Stop: the Client sends again.
     const cancel = this.cancels.get(cmd.chat_id);
     if (starting && cancel?.signal.aborted) return this.notRead(cmd);
+    // A start already in flight was made from an earlier command's settings; one this command starts reads the current ones.
+    const joined = !!starting;
     if (!starting) {
       // Only an Architect start can be cancelled (its fetch can hang); an Operator start runs on and is stopped once it exists.
       const next = cmd.chat_kind === 'architect' ? new AbortController() : null;
@@ -315,7 +317,10 @@ export class OperatorChats {
     // A stop that came in while the Operator's token was being fetched has ended that process by now: the message starts the next one.
     void starting.then((chat) => {
       if (chat?.stopping) return this.handle(cmd);
-      if (chat) return this.deliver(cmd, chat);
+      if (chat) {
+        if (cmd.restart && joined) chat.restartAfter = true;
+        return this.deliver(cmd, chat);
+      }
       if (cancelled?.aborted || this.closing) this.notRead(cmd);
     });
   }

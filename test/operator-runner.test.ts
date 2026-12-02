@@ -502,6 +502,22 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
     });
   });
 
+  it('a restart send that reaches a start already in flight ends that process after its turns, and the next message gets the new slug', async () => {
+    await restartRig(async ({ chats, runs, received, msg, githubOf, states }) => {
+      // Both commands arrive before the first process exists: it is made from the first one's settings, which lack the slug.
+      chats.handle(msg('hold one'));
+      chats.handle(msg('release', 'acme/app', true));
+      await until(() => received().some((r) => r.text.includes('release')) && received().some((r) => r.text.includes('hold one')));
+      expect(runs()).toHaveLength(1);
+      expect(githubOf(runs()[0]!.content)).toBeNull();
+      await until(() => states().includes('stopped'));
+      chats.handle(msg('three', 'acme/app'));
+      await until(() => received().some((r) => r.text.includes('three')));
+      expect(runs()).toHaveLength(2);
+      expect(githubOf(runs()[1]!.content)).toBe('acme/app');
+    });
+  });
+
   it('a restart send with no process starts one as usual', async () => {
     await restartRig(async ({ chats, runs, received, msg, githubOf }) => {
       chats.handle(msg('one', 'acme/app', true));
