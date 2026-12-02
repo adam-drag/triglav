@@ -4987,7 +4987,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
               No agents online. Start a Staff agent from the <a href="#/models">Models page</a>.
             </p>
           ) : (
-            <ul className="dash-list">
+            <ul className="dash-list agents">
               {online.slice(0, 6).map((a) => {
                 const now = map.data?.now?.[a.id] as Now | undefined;
                 return (
