@@ -389,7 +389,7 @@ async function seedOpen(opens: Array<{ id: string; closed?: string }>): Promise<
   const key = `open-count-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const blocks = [
     { kind: 'decision', id: 'D1', title: 'App host', body: 'Links use the app host.' },
-    ...opens.map((o) => ({ kind: 'open', id: o.id, title: `Question ${o.id}`, body: `Body of ${o.id}.`, ...(o.closed ? { closed: o.closed } : {}) })),
+    ...opens.map((o) => ({ kind: 'open', id: o.id, title: `Question ${o.id}`, body: `${o.closed ? 'Settled' : 'Waiting'} ${o.id}.`, ...(o.closed ? { closed: o.closed } : {}) })),
   ];
   const doc = { format: 1, title: 'Open count e2e', blocks };
   const repos = [{ slug: 'app', path: `/nonexistent-e2e/${key}`, base: 'main' }];
@@ -413,6 +413,11 @@ test('the Open decisions count is only the undecided ones, and orange only while
   await page.getByTestId('design-filter').fill('O-a');
   await expect(pill).toHaveText('1 of 2');
   await expect(head).toHaveText('1 of 2');
+  // A filter that hides only the closed row still reads "of": 2 of 2.
+  await page.getByTestId('design-filter').fill('Waiting');
+  await expect(page.locator('[data-testid="design-section"][data-kind="open"] [data-testid="design-block"]')).toHaveCount(2);
+  await expect(pill).toHaveText('2 of 2');
+  await expect(head).toHaveText('2 of 2');
   await page.getByTestId('design-filter').fill('O-c');
   await expect(pill).toHaveText('0 of 2');
   await expect(pill).toHaveClass(/outline-waiting/);

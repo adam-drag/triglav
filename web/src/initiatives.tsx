@@ -490,7 +490,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
       </aside>
       <div className="design" data-testid="design">
         <SelectionQuote byId={byId} />
-        {sections.map(({ kind, title, shown, count, shownCount }) => {
+        {sections.map(({ kind, title, all, shown, count, shownCount }) => {
           const rows = kind !== 'text';
           const ids = shown.map((b) => b.id as string);
           const allOpen = ids.length > 0 && ids.every((id) => opened.has(id));
@@ -498,7 +498,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
             <div key={kind} className="design-section" id={`section-${kind}`} data-testid="design-section" data-kind={kind}>
               <div className="design-section-head">
                 <h4>{title}</h4>
-                <span className="muted">{q || onlyUpdated ? `${shownCount} of ${count}` : count}</span>
+                <span className="muted">{(kind === 'open' ? Boolean(q || onlyUpdated) : shown.length !== all.length) ? `${shownCount} of ${count}` : count}</span>
                 {rows && ids.length > 0 && (
                   <button type="button" className="link" data-testid="section-toggle-all" onClick={() => setAll(ids, !allOpen)}>
                     {allOpen ? 'Close all' : 'Open all'}
