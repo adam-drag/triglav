@@ -220,14 +220,25 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
   // The log scrolls itself to the end, never the page: scrollIntoView would also scroll the window. It follows new text only
   // while the Client is within NEAR_END px of the end; a Client who scrolled up keeps their place and gets a button instead.
   // A hidden log (the Architect's rail, or the chat pane a phone has switched away from) has no box to scroll.
-  // `seenHeight` is the log's height when the Client last scrolled or the log last moved. The follow effect runs after new text has
-  // grown the log, and a scroll event can still be on its way, so "at the end" is judged from the current position against that
-  // earlier height, never from the grown one.
+  // Whether the Client is reading the newest text is kept in `following`, and changes only when they move the log: a log that is
+  // resized (a shorter window, thumbnails above the box) has not been scrolled away. The follow effect runs after new text has
+  // grown the log, and a scroll event can still be on its way, so a move is found by comparing the position with `lastTop` (where
+  // this code last left it) and judged against `seenHeight`, the height before the growth, never the grown one.
+  const following = useRef(true);
+  const lastTop = useRef(0);
   const seenHeight = useRef(0);
   const [away, setAway] = useState(false);
+  /** Takes in a position the Client moved the log to: true when it is within NEAR_END of the end of the log as it was. */
+  const noteMove = (el: HTMLElement) => {
+    if (el.scrollTop === lastTop.current) return;
+    lastTop.current = el.scrollTop;
+    following.current = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
+  };
   const toEnd = (el: HTMLElement) => {
     el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
     seenHeight.current = el.scrollHeight;
+    following.current = true;
     setAway(false);
   };
   // Opening the chat, its history arriving, or a change of `showKey` (the pane may have been shown) opens at the end.
@@ -253,8 +264,8 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     sent.current = false;
     const el = log.current;
     if (!el?.getClientRects().length) return;
-    const following = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
-    if (sentNow || following) toEnd(el);
+    noteMove(el);
+    if (sentNow || following.current) toEnd(el);
     else {
       seenHeight.current = el.scrollHeight;
       setAway(true);
@@ -293,8 +304,9 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
       onKeyDown={jump}
       onScroll={(e) => {
         const el = e.currentTarget;
+        noteMove(el);
         seenHeight.current = el.scrollHeight;
-        if (el.scrollHeight - el.scrollTop - el.clientHeight < NEAR_END) setAway(false);
+        if (following.current) setAway(false);
       }}
     >
       {!messages.length && empty}

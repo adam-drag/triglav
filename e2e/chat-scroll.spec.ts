@@ -44,8 +44,11 @@ test('the chat follows a streaming reply at the bottom, lets the Client read old
     await jump.click();
     await expect.poll(atEnd).toBe(true);
     await expect(jump).toHaveCount(0);
+    // Shrinking the window while at the end is not scrolling away: the log keeps following and no button shows.
+    await page.setViewportSize({ width: 1280, height: 560 });
     await expect(page.getByTestId('chat-partial')).toContainText('word240');
-    expect(await atEnd()).toBe(true);
+    await expect.poll(atEnd).toBe(true);
+    await expect(jump).toHaveCount(0);
     await expect(page.getByTestId('chat-operator')).toContainText('word299');
 
     // After reading older text, the Client's own message comes into view.
