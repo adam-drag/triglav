@@ -288,8 +288,8 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
     const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
     // Two messages before the first turn ends: the first turn ends with the second still waiting.
     const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] };
-    chats.handle({ ...send('first'), chat_kind: 'architect' as const, architect });
-    chats.handle({ ...send('second'), chat_kind: 'architect' as const, architect });
+    chats.handle({ ...send('first'), from_client: true, chat_kind: 'architect' as const, architect });
+    chats.handle({ ...send('second'), from_client: true, chat_kind: 'architect' as const, architect });
     await until(() => kinds().includes('state:idle'));
     expect(kinds().filter((k) => k === 'replies_clear')).toHaveLength(1);
     expect(kinds().indexOf('replies_clear')).toBeLessThan(kinds().indexOf('state:idle'));
@@ -348,7 +348,8 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
 
-  it('posts no replies clear for an Operator chat, even with a message queued at a turn end', async () => {
+  /** Runs messages (from the Client or not) into one chat before its first turn ends; returns the event kinds posted by the idle. */
+  async function turnEvents(chatKind: 'architect' | 'operator', from: boolean[]) {
     const triglav = await fakeTriglav();
     const kinds = () =>
       triglav.bodies.flatMap((b) => {
@@ -358,13 +359,31 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
           return [];
         }
       });
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
-    chats.handle(send('first'));
-    chats.handle(send('second'));
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] };
+    for (const [n, from_client] of from.entries()) chats.handle({ ...send(`m${n}`), from_client, ...(chatKind === 'architect' ? { chat_kind: 'architect' as const, architect } : {}) });
     await until(() => kinds().includes('state:idle'));
-    expect(kinds()).not.toContain('replies_clear');
+    const seen = kinds();
     chats.stop(CHAT);
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
+    return seen;
+  }
+
+  it('posts a replies clear for an Operator chat too, when a Client message is queued at a turn end', async () => {
+    expect((await turnEvents('operator', [true, true])).filter((k) => k === 'replies_clear')).toHaveLength(1);
+  });
+
+  it('keeps the buttons at a turn end that only wakes or notices follow, and clears when a Client message is among those waiting', async () => {
+    for (const kind of ['architect', 'operator'] as const) {
+      expect(await turnEvents(kind, [true, false]), `${kind}: Client then wake`).not.toContain('replies_clear');
+      expect(await turnEvents(kind, [false, false]), `${kind}: two wakes`).not.toContain('replies_clear');
+      expect((await turnEvents(kind, [false, true])).filter((k) => k === 'replies_clear'), `${kind}: wake then Client`).toHaveLength(1);
+    }
+  });
+
+  it('refuses a from_client that is not a boolean', () => {
+    const chats = new OperatorChats({ base: 'http://127.0.0.1:1', key: 'k', bin: 'x', cwd: tmpdir(), logs: tmpdir(), model: 'm', effort: 'e', log: () => {} });
+    expect(() => chats.handle({ ...send('x'), from_client: 'yes' as unknown as boolean })).toThrow(/bad from_client/);
   });
 
   it('starts a new process for a message that arrives after a stop while the token is still being fetched', async () => {

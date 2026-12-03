@@ -159,6 +159,45 @@ test('the Operator asks for changes, and nothing changes until the Client confir
   }
 });
 
+test('the Operator offers reply buttons, a notice leaves them, and a click sends the text as the Client', async ({ page, consoleErrors: _, agents }) => {
+  const log = join(mkdtempSync(join(tmpdir(), 'operator-e2e-')), 'stub.log');
+  const runner = startRunner(log);
+  const { staff, parentId } = await staffWithJob('replies');
+  agents.push(staff);
+  try {
+    await openLive(page, 'operator');
+    await page.getByLabel('Message').fill('should I pause the job?');
+    await page.getByTestId('chat-send').click();
+    await expect(page.getByTestId('chat-operator')).toContainText('This is turn 1 of this process.');
+    const tools = await operatorTools(launches(log)[0]!);
+    const buttons = page.getByTestId('suggested-reply');
+
+    // Offered after the turn: the buttons show as plain text, under the latest message.
+    await tools.callTool({ name: 'suggest_replies', arguments: { replies: ['Pause it', '[Leave](http://x.example) it'] } });
+    await expect(buttons).toHaveCount(2);
+    await expect(buttons.nth(1)).toHaveText('[Leave](http://x.example) it');
+    await expect(page.getByTestId('chat-log').locator('a[href="http://x.example"]')).toHaveCount(0);
+
+    // A Triglav notice (the result of a confirmed card) leaves them.
+    await tools.callTool({ name: 'propose_pause_job', arguments: { job_id: parentId } });
+    await page.getByTestId('action-confirm').click();
+    await expect(page.getByTestId('chat-action')).toHaveAttribute('data-state', 'done');
+    await expect(page.getByTestId('chat-operator').last()).toContainText('This is turn');
+    await expect(buttons).toHaveCount(2);
+
+    // A click is the Client's message, and the buttons go.
+    const posted = page.waitForRequest((r) => r.method() === 'POST' && /\/api\/chats\/[^/]+\/messages$/.test(r.url()));
+    await buttons.first().click();
+    expect((await posted).postDataJSON()).toEqual({ text: 'Pause it' });
+    await expect(page.getByTestId('chat-client').last()).toHaveText('Pause it');
+    await expect(buttons).toHaveCount(0);
+    await tools.close();
+  } finally {
+    runner.kill();
+    await cleanup(parentId);
+  }
+});
+
 // Headless Chromium keeps every tab visible, so the test sets the visibility the page reads and fires the change itself.
 async function setVisibility(page: Page, state: 'visible' | 'hidden') {
   await page.evaluate((s) => {

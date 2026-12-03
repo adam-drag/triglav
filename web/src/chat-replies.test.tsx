@@ -1,4 +1,4 @@
-// The reply buttons of the chat log: plain text only, Architect chats only, hidden while the Architect works. The full click is
+// The reply buttons of the chat log: plain text only, Architect and Operator chats, hidden while the agent works. The full click is
 // in e2e/architect-replies.spec.ts; the click guard is clickReply, tested at the end of this file.
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -27,8 +27,8 @@ describe('suggested replies in the chat log', () => {
     expect(html).toContain(full);
   });
 
-  it('shows nothing on an Operator chat, even with replies in its data', () => {
-    expect(buttons(render(chat({ base: OPERATOR_CHATS, replies: ['Yes', 'No'] })))).toBe(0);
+  it('shows the buttons on an Operator chat too', () => {
+    expect(buttons(render(chat({ base: OPERATOR_CHATS, replies: ['Yes', 'No'] })))).toBe(2);
   });
 
   it('hides the buttons while the Architect is working, and when there are none', () => {

@@ -174,7 +174,7 @@ export async function clickReply(
 }
 
 /**
- * The replies an Architect offered, under its latest message. Each is a button with its full text as a plain text node: no
+ * The replies an Architect or an Operator offered, under its latest message. Each is a button with its full text as a plain text node: no
  * markdown, no links, no HTML. A click sends that text through the reply function, once; the server's clear
  * event removes the buttons. A failed send re-enables them, so the Client can try again or type.
  */
@@ -236,8 +236,8 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     const el = log.current;
     if (el?.getClientRects().length) toEnd(el);
   }, [chatId, loaded, showKey]);
-  // Replies belong to the Architect only, and show only when it has finished its turn. `reply` posts a suggested reply as its own text.
-  const showReplies = chat.base === ARCHITECT_CHATS && !!reply && !!replies?.length && state !== 'working';
+  // Replies of the Architect and of the Operator show only when the agent has finished its turn. `reply` posts a suggested reply as its own text.
+  const showReplies = !!reply && !!replies?.length && state !== 'working';
   // The Client's own message always comes into view, whatever they were reading. The newest one is read as a send only after the
   // history has loaded, so a first message in a chat that had none (the Architect's wakes and notices come first) counts too.
   const lastClient = useRef<number | null | undefined>(undefined);
