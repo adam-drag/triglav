@@ -228,23 +228,24 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     const el = log.current;
     if (el?.getClientRects().length) toEnd(el);
   }, [chatId, loaded, showKey]);
-  // The Client's own message always comes into view, whatever they were reading.
-  const lastClient = useRef<number | null>(null);
+  // Replies belong to the Architect only, and show only when it has finished its turn. `reply` posts a suggested reply as its own text.
+  const showReplies = chat.base === ARCHITECT_CHATS && !!reply && !!replies?.length && state !== 'working';
+  // The Client's own message always comes into view, whatever they were reading. The newest one is read as a send only after the
+  // history has loaded, so a first message in a chat that had none (the Architect's wakes and notices come first) counts too.
+  const lastClient = useRef<number | null | undefined>(undefined);
   const newestClient = [...messages].reverse().find((m) => m.role === 'client')?.id ?? null;
   useEffect(() => {
     const el = log.current;
     if (!el?.getClientRects().length) return;
-    const sentNow = lastClient.current !== null && newestClient !== null && newestClient !== lastClient.current;
-    lastClient.current = newestClient;
+    const sentNow = loaded && lastClient.current !== undefined && newestClient !== null && newestClient !== lastClient.current;
+    lastClient.current = loaded ? newestClient : undefined;
     const following = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
     if (sentNow || following) toEnd(el);
     else {
       seenHeight.current = el.scrollHeight;
       setAway(true);
     }
-  }, [messages.length, partial, replies?.length, newestClient]);
-  // Replies belong to the Architect only, and show only when it has finished its turn. `reply` posts a suggested reply as its own text.
-  const showReplies = chat.base === ARCHITECT_CHATS && !!reply && !!replies?.length && state !== 'working';
+  }, [messages.length, partial, replies?.length, newestClient, showReplies, loaded]);
   // A name in code or bold that is a design block (a job card, a wave) becomes a link; the room shows that block. The scan
   // runs when the messages or the blocks change, not on each streamed word.
   const ids = blocks ? [...blocks.ids].join(',') : '';
