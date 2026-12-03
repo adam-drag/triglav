@@ -498,7 +498,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
             <div key={kind} className="design-section" id={`section-${kind}`} data-testid="design-section" data-kind={kind}>
               <div className="design-section-head">
                 <h4>{title}</h4>
-                <span className="muted">{shownCount === count ? count : `${shownCount} of ${count}`}</span>
+                <span className="muted">{q || onlyUpdated ? `${shownCount} of ${count}` : count}</span>
                 {rows && ids.length > 0 && (
                   <button type="button" className="link" data-testid="section-toggle-all" onClick={() => setAll(ids, !allOpen)}>
                     {allOpen ? 'Close all' : 'Open all'}
