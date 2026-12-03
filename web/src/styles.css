@@ -9,6 +9,9 @@
   --warn: #f0a24b;
   --bad: #ff7a70;
   --good: #6fcf8f;
+  --now-busy: #9fe8cc;
+  --now-waiting: #8fa6b5;
+  --now-quiet: #e3b866;
   font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
   font-size: 14px;
   color: var(--text);
@@ -376,7 +379,17 @@ header .notify:disabled { opacity: 0.6; }
 .dash-list { list-style: none; margin: 0; padding: 0; }
 .dash-list li { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
 .dash-list .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--good); flex: none; }
-.dash-list .grow { flex: 1; min-width: 0; }
+.dash-list .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dash-list .dot.now-waiting { background: var(--now-waiting); }
+.dash-list .dot.now-quiet { background: var(--now-quiet); }
+/* Two lines per row at every width: a long name or work line is cut with an ellipsis, never pushed sideways. */
+.dash-list.agents { min-width: 0; overflow: hidden; }
+.dash-list.agents li { min-width: 0; }
+.dash-list .dash-name { display: flex; gap: 6px; min-width: 0; }
+.dash-list .dash-name a { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dash-list .dash-name .muted { flex: none; }
+/* WorkLine carries its own one-line ellipsis, so it works outside the Agents list too. */
+.work-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .dash-facts { margin: 0; }
 .dash-facts > div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line); }
 .dash-facts dt, .dash-facts dd { margin: 0; }
@@ -757,16 +770,16 @@ tr.clickable { cursor: pointer; }
 
 /* Live map: what an agent does now (NowLine, CardActivity). */
 .node .now { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node .now-busy { color: #9fe8cc; }
-.node .now-waiting { color: #8fa6b5; font-style: italic; }
-.node .now-quiet { color: #e3b866; }
+.node .now-busy { color: var(--now-busy); }
+.node .now-waiting { color: var(--now-waiting); font-style: italic; }
+.node .now-quiet { color: var(--now-quiet); }
 .node.quiet { border-left-color: #e3b866; }
 .map-card .map-card-now { margin: 4px 0 8px; padding-bottom: 8px; border-bottom: 1px solid #2a4252; display: grid; gap: 6px; }
 .map-card .now-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
 .map-card .now { font-size: 12px; font-weight: 600; }
-.map-card .now-busy { color: #9fe8cc; }
-.map-card .now-waiting { color: #8fa6b5; font-style: italic; }
-.map-card .now-quiet { color: #e3b866; }
+.map-card .now-busy { color: var(--now-busy); }
+.map-card .now-waiting { color: var(--now-waiting); font-style: italic; }
+.map-card .now-quiet { color: var(--now-quiet); }
 .map-card blockquote { margin: 0; padding-left: 8px; border-left: 2px solid #3b5b6c; color: #cfe3ea; }
 .map-card .now-plan p { margin: 2px 0 0; color: #cfe3ea; }
 .map-card .now-recent { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 2px; }

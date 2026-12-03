@@ -4,7 +4,8 @@ import { fmt, get, post, useData, useLiveVersion, type Json } from './api.ts';
 import { logout } from './Login.tsx';
 import { codexRoleArgs } from '../../src/codex-args.ts';
 import { STAFF_CLAUDE_SETTINGS } from '../../src/staff-settings.ts';
-import { nowLabel, nowState, recentOf, span } from './now-state.ts';
+import { nowLabel, nowState, recentOf, span, type Now } from './now-state.ts';
+import { WorkLine, type WorkSource } from './work-line.tsx';
 import { resumeStep } from './resume-step.ts';
 import { expectedTokens } from './panel-tokens.ts';
 import { ChatComposer, ChatLog, markdown, useAction, useChat } from './chat.tsx';
@@ -4772,6 +4773,38 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
   const feed = useData<Json[]>('/api/feed', version);
   const usage = useData<Json>('/api/usage', version);
   const summaries = useData<InitiativeSummary[]>('/api/initiative-summary', version);
+  // The agents' current work comes from transcripts, which raise no event, so /api/map reloads on its own 10 s tick like the
+  // Live page. It is keyed on the tick only (an SSE event must not refetch it) and the tick pauses while the tab is hidden.
+  const [tick, setTick] = useState(0);
+  const [nowMs, setNowMs] = useState(Date.now());
+  useEffect(() => {
+    let last = Date.now();
+    let timer = 0;
+    // One 10 s minimum gap for every fetch: each fetch restarts the timer, so the next tick is a full period later, and
+    // showing the tab fetches only when the last one is a full period old.
+    const bump = () => {
+      last = Date.now();
+      setNowMs(last);
+      setTick((n) => n + 1);
+      clearTimeout(timer);
+      timer = window.setTimeout(onTimer, 10_000);
+    };
+    // A hidden tab lets the timer lapse; showing it fetches (its last fetch is old by then).
+    const onTimer = () => {
+      if (document.visibilityState !== 'hidden') bump();
+    };
+    const shown = () => {
+      if (document.visibilityState !== 'hidden' && Date.now() - last >= 10_000) bump();
+    };
+    timer = window.setTimeout(onTimer, 10_000);
+    document.addEventListener('visibilitychange', shown);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', shown);
+    };
+  }, []);
+  const map = useData<Json>('/api/map', tick);
+  const workSource: WorkSource = map.data ? 'ready' : map.error ? 'failed' : 'loading';
   const active = (summaries.data ?? []).filter((s) => s.status === 'active');
   // Home shows a few initiatives: the ones waiting for the Client first, then the ones with jobs running, then the latest
   // change or Architect message. The Initiatives page lists them all.
@@ -4954,16 +4987,21 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
               No agents online. Start a Staff agent from the <a href="#/models">Models page</a>.
             </p>
           ) : (
-            <ul className="dash-list">
-              {online.slice(0, 6).map((a) => (
-                <li key={a.id}>
-                  <span className="dot" />
-                  <span className="grow">
-                    <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span>
-                  </span>
-                  <span className="muted">{a.held?.[0] ? `${a.held[0].kind} #${a.held[0].attempt}` : a.focus}</span>
-                </li>
-              ))}
+            <ul className="dash-list agents">
+              {online.slice(0, 6).map((a) => {
+                const now = map.data?.now?.[a.id] as Now | undefined;
+                return (
+                  <li key={a.id} data-testid="home-agent">
+                    <span className={`dot ${now ? `now-${nowState(now, nowMs)}` : ''}`} />
+                    <span className="grow">
+                      <span className="dash-name">
+                        <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span>
+                      </span>
+                      <WorkLine source={workSource} now={now} progress={map.data?.progress?.[a.id]} at={nowMs} role={a.role} presence={a.presence} />
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
