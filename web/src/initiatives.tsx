@@ -437,7 +437,10 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
   const matches = (b: Json) => (!q || blockText(b).includes(q)) && (!onlyUpdated || updatedIn[b.id] !== undefined);
   const sections = DESIGN_KINDS.map(([kind, title]) => {
     const all = blocks.filter((b) => b.kind === kind);
-    return { kind, title, all, shown: all.filter(matches) };
+    const shown = all.filter(matches);
+    // The count of the open decisions section is the undecided ones; closed rows stay listed.
+    const counted = (list: Json[]) => (kind === 'open' ? list.filter((b) => !b.closed) : list).length;
+    return { kind, title, all, shown, count: counted(all), shownCount: counted(shown) };
   }).filter((s) => s.all.length > 0);
   const cards = blocks.filter((b) => b.kind === 'card').length;
   const waves = blocks.filter((b) => b.kind === 'wave').length;
@@ -465,12 +468,12 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
         </label>
         <nav className="outline-links">
           {sections.map((s) => {
-            const waiting = s.kind === 'open' ? s.all.filter((b) => !b.closed).length : 0;
+            const waiting = s.kind === 'open' ? s.count : 0;
             return (
               <button key={s.kind} type="button" className="outline-link" data-testid="outline-link" data-kind={s.kind} onClick={() => document.getElementById(`section-${s.kind}`)?.scrollIntoView({ block: 'start' })}>
                 <span>{s.title}</span>
                 <span className={`pill${waiting ? ' outline-waiting' : ''}`} title={waiting ? `${waiting} not decided` : undefined}>
-                  {q || onlyUpdated ? `${s.shown.length} of ${s.all.length}` : s.all.length}
+                  {q || onlyUpdated ? `${s.shownCount} of ${s.count}` : s.count}
                 </span>
               </button>
             );
@@ -487,7 +490,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
       </aside>
       <div className="design" data-testid="design">
         <SelectionQuote byId={byId} />
-        {sections.map(({ kind, title, all, shown }) => {
+        {sections.map(({ kind, title, all, shown, count, shownCount }) => {
           const rows = kind !== 'text';
           const ids = shown.map((b) => b.id as string);
           const allOpen = ids.length > 0 && ids.every((id) => opened.has(id));
@@ -495,7 +498,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
             <div key={kind} className="design-section" id={`section-${kind}`} data-testid="design-section" data-kind={kind}>
               <div className="design-section-head">
                 <h4>{title}</h4>
-                <span className="muted">{shown.length === all.length ? all.length : `${shown.length} of ${all.length}`}</span>
+                <span className="muted">{(kind === 'open' ? Boolean(q || onlyUpdated) : shown.length !== all.length) ? `${shownCount} of ${count}` : count}</span>
                 {rows && ids.length > 0 && (
                   <button type="button" className="link" data-testid="section-toggle-all" onClick={() => setAll(ids, !allOpen)}>
                     {allOpen ? 'Close all' : 'Open all'}

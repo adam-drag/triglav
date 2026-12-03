@@ -383,3 +383,52 @@ test('the Initiatives page shows each initiative as a card with its progress, Ho
   await page.getByTestId('new-initiative-link').click();
   await expect(page.getByTestId('kind-initiative')).toHaveClass(/active/);
 });
+
+/** Seeds a small design with the given open decisions: `closed` is the answer text of a decided one. */
+async function seedOpen(opens: Array<{ id: string; closed?: string }>): Promise<string> {
+  const key = `open-count-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const blocks = [
+    { kind: 'decision', id: 'D1', title: 'App host', body: 'Links use the app host.' },
+    ...opens.map((o) => ({ kind: 'open', id: o.id, title: `Question ${o.id}`, body: `${o.closed ? 'Settled' : 'Waiting'} ${o.id}.`, ...(o.closed ? { closed: o.closed } : {}) })),
+  ];
+  const doc = { format: 1, title: 'Open count e2e', blocks };
+  const repos = [{ slug: 'app', path: `/nonexistent-e2e/${key}`, base: 'main' }];
+  const res = await clientFetch(`${BASE}/api/initiatives`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, title: `Open count ${key}`, repos, source: 'e2e', doc }) });
+  expect(res.status, await res.clone().text()).toBe(200);
+  return key;
+}
+
+test('the Open decisions count is only the undecided ones, and orange only while any is', async ({ page, consoleErrors: _ }) => {
+  const key = await seedOpen([{ id: 'O-a' }, { id: 'O-b' }, { id: 'O-c', closed: 'Decided, see D1.' }]);
+  await page.goto(`/#/initiatives/${key}`);
+  const pill = page.locator('[data-testid="outline-link"][data-kind="open"] .pill');
+  const head = page.locator('[data-testid="design-section"][data-kind="open"] .design-section-head .muted');
+  await expect(pill).toHaveText('2');
+  await expect(pill).toHaveClass(/outline-waiting/);
+  await expect(head).toHaveText('2');
+  // The closed row stays listed.
+  await expect(page.locator('[data-testid="design-section"][data-kind="open"] [data-testid="design-block"]')).toHaveCount(3);
+
+  // A filter shows "shown of all" over the undecided ones only: Question O-c is closed, so it is in neither number.
+  await page.getByTestId('design-filter').fill('O-a');
+  await expect(pill).toHaveText('1 of 2');
+  await expect(head).toHaveText('1 of 2');
+  // A filter that hides only the closed row still reads "of": 2 of 2.
+  await page.getByTestId('design-filter').fill('Waiting');
+  await expect(page.locator('[data-testid="design-section"][data-kind="open"] [data-testid="design-block"]')).toHaveCount(2);
+  await expect(pill).toHaveText('2 of 2');
+  await expect(head).toHaveText('2 of 2');
+  await page.getByTestId('design-filter').fill('O-c');
+  await expect(pill).toHaveText('0 of 2');
+  await expect(pill).toHaveClass(/outline-waiting/);
+});
+
+test('with every open decision decided, the count is 0 and not orange', async ({ page, consoleErrors: _ }) => {
+  const key = await seedOpen([{ id: 'O-a', closed: 'Decided, see D1.' }, { id: 'O-b', closed: 'Decided too.' }]);
+  await page.goto(`/#/initiatives/${key}`);
+  const pill = page.locator('[data-testid="outline-link"][data-kind="open"] .pill');
+  await expect(pill).toHaveText('0');
+  await expect(pill).not.toHaveClass(/outline-waiting/);
+  await expect(page.locator('[data-testid="design-section"][data-kind="open"] .design-section-head .muted')).toHaveText('0');
+  await expect(page.locator('[data-testid="design-section"][data-kind="open"] [data-testid="design-block"]')).toHaveCount(2);
+});
