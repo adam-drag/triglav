@@ -249,10 +249,10 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     lastClient.current = loaded ? newestClient : undefined;
   }, [newestClient, loaded]);
   useEffect(() => {
-    const el = log.current;
-    if (!el?.getClientRects().length) return;
     const sentNow = sent.current;
     sent.current = false;
+    const el = log.current;
+    if (!el?.getClientRects().length) return;
     const following = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
     if (sentNow || following) toEnd(el);
     else {

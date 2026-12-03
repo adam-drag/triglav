@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { BASE, expect, openLive, RUNNER_KEY, test } from './fixtures.ts';
+import { BASE, clientFetch, expect, openLive, RUNNER_KEY, test } from './fixtures.ts';
 
 // The chat log follows a streaming reply only while the Client is at the bottom (the Operator chat; the Architect pane shares ChatLog).
 test('the chat follows a streaming reply at the bottom, lets the Client read older text, and offers a way back', async ({ page, consoleErrors: _ }) => {
@@ -62,4 +62,39 @@ test('the chat follows a streaming reply at the bottom, lets the Client read old
     runner.kill();
     await ended;
   }
+});
+
+// An Architect chat can fill with its own text before the Client has written: the Client's first message must still reach the end.
+test('the Client\'s first message in an Architect chat that had none comes into view', async ({ page, consoleErrors: _ }) => {
+  const key = `chat-scroll-${Date.now().toString(36)}`;
+  const body = {
+    key,
+    title: `Chat scroll ${key}`,
+    repos: [{ slug: 'app', path: `/nonexistent-e2e/${key}`, base: 'main', github: 'owner/app' }],
+    source: 'e2e',
+    doc: { format: 1, title: 'Chat scroll', blocks: [{ kind: 'decision', id: 'D1', title: 'App host', body: 'Links use the app host.' }] },
+  };
+  expect((await clientFetch(`${BASE}/api/initiatives`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).status).toBe(200);
+  const chatId = String((await (await clientFetch(`${BASE}/api/initiatives/${key}`)).json()).initiative.chat_id);
+  const events = Array.from({ length: 30 }, (_, i) => ({ type: 'message', role: 'operator', text: `Notice ${i}: ${'a line of Architect text. '.repeat(8)}` }));
+  const res = await fetch(`${BASE}/api/runner/chat/${chatId}/events`, { method: 'POST', headers: { authorization: `Bearer ${RUNNER_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ events }) });
+  expect(res.ok).toBe(true);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`/#/initiatives/${key}`);
+  const pane = page.getByTestId('architect-pane');
+  await expect(pane).toBeVisible();
+  const chatLog = pane.getByTestId('chat-log');
+  const atEnd = () => chatLog.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight < 40);
+  await expect(pane.getByTestId('chat-operator')).toHaveCount(30);
+  await expect(pane.getByTestId('chat-client')).toHaveCount(0);
+  await expect.poll(atEnd).toBe(true);
+
+  await chatLog.evaluate((el) => (el.scrollTop = 0));
+  await pane.getByLabel('Message').fill('My first message');
+  await pane.getByTestId('chat-send').click();
+  await expect(pane.getByTestId('chat-client')).toHaveText('My first message');
+  await expect.poll(atEnd).toBe(true);
+  await expect(pane.getByTestId('chat-client')).toBeInViewport();
+  await expect(pane.getByTestId('chat-jump-latest')).toHaveCount(0);
 });
