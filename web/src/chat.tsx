@@ -174,7 +174,7 @@ export async function clickReply(
 }
 
 /**
- * The replies an Architect offered, under its latest message. Each is a button with its full text as a plain text node: no
+ * The replies an Architect or an Operator offered, under its latest message. Each is a button with its full text as a plain text node: no
  * markdown, no links, no HTML. A click sends that text through the reply function, once; the server's clear
  * event removes the buttons. A failed send re-enables them, so the Client can try again or type.
  */
@@ -213,8 +213,8 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     const el = log.current;
     if (el?.getClientRects().length) el.scrollTop = el.scrollHeight;
   }, [messages.length, partial, replies?.length, showKey]);
-  // Replies belong to the Architect only, and show only when it has finished its turn. `reply` posts a suggested reply as its own text.
-  const showReplies = chat.base === ARCHITECT_CHATS && !!reply && !!replies?.length && state !== 'working';
+  // Replies of the Architect and of the Operator show only when the agent has finished its turn. `reply` posts a suggested reply as its own text.
+  const showReplies = !!reply && !!replies?.length && state !== 'working';
   // A name in code or bold that is a design block (a job card, a wave) becomes a link; the room shows that block. The scan
   // runs when the messages or the blocks change, not on each streamed word.
   const ids = blocks ? [...blocks.ids].join(',') : '';

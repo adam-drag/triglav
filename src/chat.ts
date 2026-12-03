@@ -154,9 +154,8 @@ export async function getChat(ctx: Ctx, chatId: string, kind: ChatKind) {
   const images = await imageIdsOf(ctx.pool, chatId);
   const messages = rows.reverse().map((m) => ({ ...m, images: images.get(Number(m.id)) ?? [] }));
   const actions = (await query(ctx.pool, `SELECT id, kind, summary, reason, state, result, auto, created_at FROM chat_actions WHERE chat_id = ? ORDER BY created_at`, [chatId])).map((a) => ({ ...a, auto: Number(a.auto) === 1 }));
-  // The replies on offer are an Architect's; an Operator chat never has any, and never shows any.
   const { suggested_replies: raw, ...rest } = chat;
-  const suggested_replies: string[] | null = kind === 'architect' && raw != null ? parseJson<string[]>(raw) : null;
+  const suggested_replies: string[] | null = raw != null ? parseJson<string[]>(raw) : null;
   return { ...rest, suggested_replies, messages, actions };
 }
 
@@ -220,9 +219,10 @@ export async function nextCommand(ctx: Ctx, waitMs: number, gone?: AbortSignal) 
       // Read before the command is marked taken: a read that fails leaves the message in the queue. On this connection: the
       // transaction holds the write lock, and a second pool connection could wait behind writers that wait for the lock.
       const architect = row.chat_kind === 'architect' && row.kind === 'send' ? await architectStart(ctx, conn, row.chat_id as string) : null;
-      // The Architect's next turn starts now. The replies it offered before this message are out of date, so they go; a reply it
-      // offers during the new turn is kept. In the take's transaction: a failed clear rolls the take back, and the message stays queued.
-      const cleared = architect !== null ? (await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [row.chat_id])).affectedRows > 0 : false;
+      // A Client message starts the next turn now. The replies offered before it are out of date, so they go; a reply offered
+      // during the new turn is kept. A wake or a notice (no message_id) leaves them. In the take's transaction: a failed clear
+      // rolls the take back, and the message stays queued.
+      const cleared = row.kind === 'send' && row.message_id != null ? (await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [row.chat_id])).affectedRows > 0 : false;
       await exec(conn, `UPDATE chat_commands SET taken_at = ? WHERE id = ?`, [ctx.clock.now(), row.id]);
       return { row, architect, cleared };
     });
@@ -256,6 +256,8 @@ export async function nextCommand(ctx: Ctx, waitMs: number, gone?: AbortSignal) 
         text: (row.text as string | null) ?? '',
         session_id: (row.session_id as string | null) ?? null,
         ...(row.kind === 'send' && Number(row.restart) === 1 ? { restart: true } : {}),
+        // The runner clears a set offered during a turn only while a Client message waits (replies_clear).
+        ...(row.kind === 'send' ? { from_client: row.message_id != null } : {}),
         ...(images.length ? { images: images.map((i) => ({ media_type: i.media_type, data: i.bytes.toString('base64') })) } : {}),
       };
       if (row.chat_kind !== 'architect') return command;
@@ -305,8 +307,8 @@ export async function ingestChatEvents(ctx: Ctx, chatId: string, events: RunnerC
       await exec(ctx.pool, `UPDATE chats SET state = ? WHERE id = ?`, [e.state, chatId]);
       publish(chatId, e);
     } else if (e.type === 'replies_clear') {
-      // The runner ended a turn while a queued message waits: a set this turn offered may belong to that message. Architect chats only.
-      if ((await exec(ctx.pool, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND kind = 'architect' AND suggested_replies IS NOT NULL`, [chatId])).affectedRows > 0) publishReplies(chatId, null);
+      // The runner ended a turn while a queued Client message waits: a set this turn offered may belong to the answer before it.
+      if ((await exec(ctx.pool, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId])).affectedRows > 0) publishReplies(chatId, null);
     } else if (e.type === 'usage') {
       for (const w of e.windows) {
         await recordClaudeUsage(ctx.pool, { window: w.window, used: w.used, resetsAt: w.resets_at ? new Date(w.resets_at * 1000) : null, at: ctx.clock.now(), source: 'stream' });

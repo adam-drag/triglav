@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { buildArchitectServer, checkReplies, REPLIES_MAX, REPLY_MAX } from '../src/architect.ts';
+import { buildArchitectServer } from '../src/architect.ts';
+import { buildOperatorServer } from '../src/operator.ts';
+import { checkReplies, REPLIES_MAX, REPLY_MAX } from '../src/chat-replies.ts';
 import { createChat, getChat, ingestChatEvents, nextCommand, notifyOperator, sendChatMessage } from '../src/chat.ts';
 import { subscribe, type ChatEvent } from '../src/chat-queue.ts';
 import { flushArchitectWakes } from '../src/architect-wake.ts';
-import { exec } from '../src/db.ts';
+import { exec, queryOne } from '../src/db.ts';
 import { importInitiative } from '../src/initiatives.ts';
 import { createTestCtx, TEST_DB_URL } from './helpers.ts';
 
@@ -18,8 +20,8 @@ describe('checkReplies', () => {
   });
 
   it('refuses a fifth reply, and none, with the count', () => {
-    expect(() => checkReplies(['a', 'b', 'c', 'd', 'e'])).toThrow(/Give 1 to 4 replies, not 5\. Nothing was stored\./);
-    expect(() => checkReplies([])).toThrow(/not 0/);
+    expect(() => checkReplies(['a', 'b', 'c', 'd', 'e'])).toThrow(/Give 0 to 4 replies, not 5\. Nothing was stored\./);
+    expect(checkReplies([])).toEqual([]);
   });
 
   it('refuses a newline, a carriage return and a tab, even a trailing one', () => {
@@ -165,11 +167,29 @@ describe.skipIf(!TEST_DB_URL)('suggested replies in the chat', () => {
     expect((await getChat(env.ctx, operator.id, 'operator')).suggested_replies).toBeNull();
   });
 
-  it('never shows replies on an Operator chat, even when a row says so', async () => {
+  it('returns the stored replies for both chat kinds', async () => {
     const operator = await createChat(env.ctx, { text: 'hello' });
     await drain();
-    await exec(env.ctx.pool, `UPDATE chats SET suggested_replies = ? WHERE id = ?`, [JSON.stringify(['Stale']), operator.id]);
-    expect((await getChat(env.ctx, operator.id, 'operator')).suggested_replies).toBeNull();
+    await exec(env.ctx.pool, `UPDATE chats SET suggested_replies = ? WHERE id = ?`, [JSON.stringify(['Stored']), operator.id]);
+    expect((await getChat(env.ctx, operator.id, 'operator')).suggested_replies).toEqual(['Stored']);
+    const imp = await room();
+    await exec(env.ctx.pool, `UPDATE chats SET suggested_replies = ? WHERE id = ?`, [JSON.stringify(['Offered']), imp.chat_id]);
+    expect(await repliesOf(imp.chat_id)).toEqual(['Offered']);
+  });
+
+  it('takes the buttons back with an empty list: NULL in the database and a null on the stream', async () => {
+    const imp = await room();
+    const { suggest } = await architect(imp.chat_id, imp.id);
+    await suggest(['One', 'Two']);
+    const seen: ChatEvent[] = [];
+    const sub = subscribe(imp.chat_id, (e) => seen.push(e));
+    const r = await suggest([]);
+    sub.unsubscribe();
+    expect(r.error).toBe(false);
+    expect(r.body.result).toEqual({ replies: [] });
+    const row = await queryOne(env.ctx.pool, `SELECT suggested_replies FROM chats WHERE id = ?`, [imp.chat_id]);
+    expect(row!.suggested_replies).toBeNull();
+    expect(seen).toEqual([{ type: 'replies', replies: null }]);
   });
 
   it('publishes the set, and the clear, to the chat stream', async () => {
@@ -196,26 +216,36 @@ describe.skipIf(!TEST_DB_URL)('suggested replies in the chat', () => {
     expect(queued).toEqual([expect.objectContaining({ kind: 'send', text: 'Yes' })]);
   });
 
-  it('clears the replies when the Operator is notified in an Architect chat', async () => {
+  it('keeps the replies when a Triglav notice reaches an Architect chat', async () => {
     const imp = await room();
     const { suggest } = await architect(imp.chat_id, imp.id);
     await suggest(['Pick one']);
     await notifyOperator(env.ctx, imp.chat_id, 'Done.', '[Triglav] Done.');
-    expect(await repliesOf(imp.chat_id)).toBeNull();
+    expect(await repliesOf(imp.chat_id)).toEqual(['Pick one']);
     await drain();
   });
 
-  it('clears the replies when a Triglav wake reaches the Architect', async () => {
+  it('keeps the replies when a Triglav wake reaches the Architect, and a Client message after it clears them', async () => {
     const imp = await room();
     const { suggest } = await architect(imp.chat_id, imp.id);
     await suggest(['Keep this until the wake']);
     // A pending question, as a Staff post leaves it when the wake interval is still running (architect_wake_pending).
     const ref = { kind: 'staff_posted', job_id: 'job_wake', thread_id: 'thr_wake', blocker_id: null, excerpt: 'Which host?' };
     await exec(env.ctx.pool, 'UPDATE initiatives SET architect_wake_pending = ?, architect_woken_at = NULL WHERE id = ?', [JSON.stringify([ref]), imp.id]);
+    const seen: ChatEvent[] = [];
+    const sub = subscribe(imp.chat_id, (e) => seen.push(e));
     await flushArchitectWakes(env.ctx);
-    expect(await repliesOf(imp.chat_id)).toBeNull();
+    expect(await repliesOf(imp.chat_id)).toEqual(['Keep this until the wake']);
+    // The take of the wake keeps them too, and the command says it is not the Client's.
     const wake = (await drain()).find((c) => c.chat_id === imp.chat_id);
     expect(wake.text).toMatch(/^\[Triglav\] Staff asked on initiative/);
+    expect(wake.from_client).toBe(false);
+    expect(await repliesOf(imp.chat_id)).toEqual(['Keep this until the wake']);
+    expect(seen.filter((e) => e.type === 'replies')).toEqual([]);
+    sub.unsubscribe();
+    await sendChatMessage(env.ctx, imp.chat_id, { text: 'Yes' }, 'architect');
+    expect(await repliesOf(imp.chat_id)).toBeNull();
+    expect((await drain()).find((c) => c.chat_id === imp.chat_id).from_client).toBe(true);
   });
 
   it('clears replies a turn offered before the Architect takes the next message, and keeps the ones it offers after the take', async () => {
@@ -319,5 +349,55 @@ describe.skipIf(!TEST_DB_URL)('suggested replies in the chat', () => {
     await suggest(['Keep these']);
     await ingestChatEvents(env.ctx, imp.chat_id, [{ type: 'message', role: 'operator', text: 'Pick one of the two options.' }]);
     expect(await repliesOf(imp.chat_id)).toEqual(['Keep these']);
+  });
+
+  /** The Operator of a chat, as a client of its own MCP server (the chat is the token's closure). */
+  async function operator(chatId: string) {
+    const server = buildOperatorServer(env.ctx, chatId);
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(a);
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(b);
+    const suggest = async (replies: unknown) => {
+      const r: any = await client.callTool({ name: 'suggest_replies', arguments: { replies } });
+      return { error: !!r.isError, body: JSON.parse(r.content[0].text) };
+    };
+    return { client, suggest };
+  }
+  const opReplies = async (chatId: string) => (await getChat(env.ctx, chatId, 'operator')).suggested_replies;
+
+  it("sets the Operator's replies with the same limits, keeps them over a notice, clears them on a Client message and on an empty list", async () => {
+    const chat = await createChat(env.ctx, { text: 'hello' });
+    await drain();
+    const { client, suggest } = await operator(chat.id);
+    expect(Object.keys((await client.listTools()).tools.find((t) => t.name === 'suggest_replies')!.inputSchema.properties ?? {})).toEqual(['replies']);
+    expect((await suggest(['a', 'b', 'c', 'd', 'e'])).error).toBe(true);
+    expect((await suggest(['two\nlines'])).error).toBe(true);
+    expect((await suggest(['x'.repeat(201)])).error).toBe(true);
+    expect(await opReplies(chat.id)).toBeNull();
+    expect((await suggest([' Yes ', 'No'])).error).toBe(false);
+    expect(await opReplies(chat.id)).toEqual(['Yes', 'No']);
+    await notifyOperator(env.ctx, chat.id, 'Confirmed.', '[Triglav] Confirmed.');
+    expect(await opReplies(chat.id)).toEqual(['Yes', 'No']);
+    expect((await drain())[0].from_client).toBe(false);
+    await sendChatMessage(env.ctx, chat.id, { text: 'Yes' }, 'operator');
+    expect(await opReplies(chat.id)).toBeNull();
+    await drain();
+    await suggest(['Again']);
+    expect((await suggest([])).error).toBe(false);
+    expect(await opReplies(chat.id)).toBeNull();
+  });
+
+  it("refuses the Operator's tool on an Architect chat, and the runner's replies_clear clears either kind", async () => {
+    const imp = await room();
+    const r = await (await operator(imp.chat_id)).suggest(['Nope']);
+    expect(r.error).toBe(true);
+    expect(r.body.message).toBe('This chat is not an Operator chat.');
+    expect(await repliesOf(imp.chat_id)).toBeNull();
+    const chat = await createChat(env.ctx, { text: 'hello' });
+    await drain();
+    await (await operator(chat.id)).suggest(['Set']);
+    await ingestChatEvents(env.ctx, chat.id, [{ type: 'replies_clear' }]);
+    expect(await opReplies(chat.id)).toBeNull();
   });
 });
