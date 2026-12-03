@@ -5,7 +5,7 @@ import { logout } from './Login.tsx';
 import { codexRoleArgs } from '../../src/codex-args.ts';
 import { STAFF_CLAUDE_SETTINGS } from '../../src/staff-settings.ts';
 import { nowLabel, nowState, recentOf, span, type Now } from './now-state.ts';
-import { WorkLine, type WorkSource } from './work-line.tsx';
+import { Ago, AgentRows, CLOSED, FeedList, JobTable, Pill, plural, rankJobs, Tiles, useWorkNow } from './overview-parts.tsx';
 import { resumeStep } from './resume-step.ts';
 import { expectedTokens } from './panel-tokens.ts';
 import { ChatComposer, ChatLog, markdown, useAction, useChat } from './chat.tsx';
@@ -34,8 +34,6 @@ function Who({ id, names }: { id: string | null | undefined; names: Names }) {
     </span>
   );
 }
-
-const Pill = ({ value, kind = 'status' }: { value: string | null | undefined; kind?: string }) => (value ? <span className={`pill ${kind}-${value}`}>{value.replaceAll('_', ' ')}</span> : null);
 
 // Agent ids become nickname links, URLs and Linear ids become links, and `backticked` text becomes a code chip
 // that copies on click, so the Client never has to select a link or a command by hand. CLI flags, ENV_NAMES and
@@ -118,18 +116,6 @@ function LongText({ text, names, limit = 500 }: { text: string; names: Names; li
         </button>
       )}
     </div>
-  );
-}
-
-/** "5 min ago", with the exact time on hover. */
-function Ago({ ts }: { ts: string | null | undefined }) {
-  if (!ts) return null;
-  const sec = Math.max(0, (Date.now() - new Date(ts).getTime()) / 1000);
-  const label = sec < 60 ? 'just now' : sec < 3600 ? `${Math.floor(sec / 60)} min ago` : sec < 86400 ? `${Math.floor(sec / 3600)} h ago` : fmt(ts);
-  return (
-    <time dateTime={ts} title={fmt(ts)}>
-      {label}
-    </time>
   );
 }
 
@@ -4733,8 +4719,6 @@ function jobNode(j: Json, f: JobFacts): MapNode {
   };
 }
 
-const CLOSED = new Set(['done', 'cancelled']);
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** Home: what needs the Client first, then the state of the work, the agents, recent events and plan limits. */
 /** A quiet "?" in the bottom-right corner that opens a small popup with the two places to get help. Closes on a click outside, Escape or a link. */
@@ -4779,38 +4763,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
   const feed = useData<Json[]>('/api/feed', version);
   const usage = useData<Json>('/api/usage', version);
   const summaries = useData<InitiativeSummary[]>('/api/initiative-summary', version);
-  // The agents' current work comes from transcripts, which raise no event, so /api/map reloads on its own 10 s tick like the
-  // Live page. It is keyed on the tick only (an SSE event must not refetch it) and the tick pauses while the tab is hidden.
-  const [tick, setTick] = useState(0);
-  const [nowMs, setNowMs] = useState(Date.now());
-  useEffect(() => {
-    let last = Date.now();
-    let timer = 0;
-    // One 10 s minimum gap for every fetch: each fetch restarts the timer, so the next tick is a full period later, and
-    // showing the tab fetches only when the last one is a full period old.
-    const bump = () => {
-      last = Date.now();
-      setNowMs(last);
-      setTick((n) => n + 1);
-      clearTimeout(timer);
-      timer = window.setTimeout(onTimer, 10_000);
-    };
-    // A hidden tab lets the timer lapse; showing it fetches (its last fetch is old by then).
-    const onTimer = () => {
-      if (document.visibilityState !== 'hidden') bump();
-    };
-    const shown = () => {
-      if (document.visibilityState !== 'hidden' && Date.now() - last >= 10_000) bump();
-    };
-    timer = window.setTimeout(onTimer, 10_000);
-    document.addEventListener('visibilitychange', shown);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', shown);
-    };
-  }, []);
-  const map = useData<Json>('/api/map', tick);
-  const workSource: WorkSource = map.data ? 'ready' : map.error ? 'failed' : 'loading';
+  const work = useWorkNow();
   const active = (summaries.data ?? []).filter((s) => s.status === 'active');
   // Home shows a few initiatives: the ones waiting for the Client first, then the ones with jobs running, then the latest
   // change or Architect message. The Initiatives page lists them all.
@@ -4822,8 +4775,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
   const blocked = open.filter((j) => j.status === 'blocked').length;
   const online = agents.filter((a) => presenceClass(a.presence) === 'online');
   const roles = ['staff', 'senior', 'reviewer', 'researcher'].map((r) => [r, online.filter((a) => a.role === r).length] as const).filter(([, n]) => n > 0);
-  const rank = (j: Json) => (j.status === 'blocked' || j.next_action === 'Client decision needed' ? 0 : ['in_progress', 'in_review', 'delivering'].includes(j.status) ? 1 : 2);
-  const shownJobs = [...open].sort((a, b) => rank(a) - rank(b) || String(b.last_activity).localeCompare(String(a.last_activity))).slice(0, 5);
+  const shownJobs = rankJobs(open).slice(0, 5);
   // An initiative's decisions are blockers in the queue already; its design changes and steps are counted with them.
   const asks = initiatives.filter((g) => initiativeNeeds(g) > g.decisions.length);
   const decisions = queue.length + clientJobs.length;
@@ -4921,15 +4873,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
           )}
         </section>
         <div className="col-7 dash-stack">
-          <div className="tiles">
-            {tiles.map((t) => (
-              <a key={t.label} className="tile" href={t.href} data-testid={`tile-${t.label.toLowerCase().replace(' ', '-')}`}>
-                <span className="tile-label">{t.label}</span>
-                <strong className={t.tone}>{t.value}</strong>
-                <span className="muted">{t.note}</span>
-              </a>
-            ))}
-          </div>
+          <Tiles tiles={tiles} />
           {jobs.length === 0 && summaries.data?.length === 0 && (
           <section className="dash-card">
             <div className="section-head">
@@ -4959,28 +4903,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
               No open jobs. <a href="#/new">Start one</a>.
             </p>
           ) : (
-            <table>
-              <thead>
-                <tr>
-                  <th>Job</th>
-                  <th>State</th>
-                  <th>Next action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shownJobs.map((j) => (
-                  <tr key={j.id} data-testid="home-job" data-identifier={j.linear_identifier}>
-                    <td>
-                      <a href={`#/jobs/${j.id}`}>{j.linear_identifier}</a> {j.title}
-                    </td>
-                    <td>
-                      <Pill value={j.status} />
-                    </td>
-                    <td className={j.next_action === 'Client decision needed' ? 'attention' : ''}>{j.next_action}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <JobTable jobs={shownJobs} testid="home-job" />
           )}
         </section>
         <section className="dash-card col-5">
@@ -4993,22 +4916,7 @@ function HomePage({ agents, jobs, queue, clientJobs, inbox, finished, initiative
               No agents online. Start a Staff agent from the <a href="#/models">Models page</a>.
             </p>
           ) : (
-            <ul className="dash-list agents">
-              {online.slice(0, 6).map((a) => {
-                const now = map.data?.now?.[a.id] as Now | undefined;
-                return (
-                  <li key={a.id} data-testid="home-agent">
-                    <span className={`dot ${now ? `now-${nowState(now, nowMs)}` : ''}`} />
-                    <span className="grow">
-                      <span className="dash-name">
-                        <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span>
-                      </span>
-                      <WorkLine source={workSource} now={now} progress={map.data?.progress?.[a.id]} at={nowMs} role={a.role} presence={a.presence} />
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
+            <AgentRows agents={online.slice(0, 6)} work={work} testid="home-agent" />
           )}
         </section>
       </div>
@@ -5360,42 +5268,6 @@ function OperatorPage({ chatId, version }: { chatId: string | undefined; version
 }
 
 /* ---------- Activity feed ---------- */
-
-const FEED_ICON: Record<string, string> = {
-  'artifact.recorded': '⎇',
-  'review.submitted': '✓',
-  'review.verdict': '⚖',
-  'delivery.reported': '⇪',
-  'delivery.confirmed': '★',
-  'job.status': '●',
-  'message.posted': '✎',
-  'question.opened': '?',
-  'decision.recorded': '◆',
-  'blocker.raised': '!',
-};
-
-function FeedList({ items }: { items: Json[] }) {
-  if (items.length === 0) return <p className="muted">Nothing yet</p>;
-  return (
-    <ul className="feed" data-testid="feed">
-      {items.map((f) => (
-        <li key={f.id} className={`feed-${f.type.replace('.', '-')}`}>
-          <span className="feed-icon">{FEED_ICON[f.type] ?? '•'}</span>
-          {f.link ? (
-            <a href={f.link} {...(f.link.startsWith('http') ? { target: '_blank', rel: 'noreferrer' } : {})}>
-              {f.text}
-            </a>
-          ) : (
-            <span>{f.text}</span>
-          )}
-          <span className="muted feed-at">
-            <Ago ts={f.at} />
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 function ActivityPage({ version }: { version: number }) {
   const feed = useData<Json[]>('/api/feed', version);
