@@ -196,6 +196,14 @@ function SuggestedReplies({ replies, send }: { replies: string[]; send: (text: s
   );
 }
 
+/**
+ * True when the newest Client message is one this log has not seen: it is read only after the history has loaded
+ * (`last` is `undefined` before that), and a first message in a chat that had none (`last` null) counts.
+ */
+export function isNewClientMessage(last: number | null | undefined, newest: number | null, loaded: boolean): boolean {
+  return loaded && last !== undefined && newest !== null && newest !== last;
+}
+
 /** How close to the end of the log, in px, still counts as reading the newest text. */
 const NEAR_END = 40;
 
@@ -234,11 +242,17 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
   // history has loaded, so a first message in a chat that had none (the Architect's wakes and notices come first) counts too.
   const lastClient = useRef<number | null | undefined>(undefined);
   const newestClient = [...messages].reverse().find((m) => m.role === 'client')?.id ?? null;
+  // Read in the follow effect below. Recorded here, in an effect with no box check, so a log that was hidden while its history loaded still has its baseline.
+  const sent = useRef(false);
+  useEffect(() => {
+    sent.current = isNewClientMessage(lastClient.current, newestClient, loaded);
+    lastClient.current = loaded ? newestClient : undefined;
+  }, [newestClient, loaded]);
   useEffect(() => {
     const el = log.current;
     if (!el?.getClientRects().length) return;
-    const sentNow = loaded && lastClient.current !== undefined && newestClient !== null && newestClient !== lastClient.current;
-    lastClient.current = loaded ? newestClient : undefined;
+    const sentNow = sent.current;
+    sent.current = false;
     const following = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
     if (sentNow || following) toEnd(el);
     else {
