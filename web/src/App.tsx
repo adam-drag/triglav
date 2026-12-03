@@ -5337,6 +5337,7 @@ function OperatorPage({ chatId, version }: { chatId: string | undefined; version
         chatId={chatId}
         chat={chat}
         who="The Operator"
+        reply={chatId ? send : undefined}
         empty={
           !chatId && (
             <div className="chat-empty">

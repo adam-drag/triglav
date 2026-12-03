@@ -6,7 +6,7 @@ import { cardOfJob, cardOfJobOrParent, jobIdsOfInitiative } from './card-links.t
 import { MAX_BODY } from './design.ts';
 import { parsePrUrl, parseJsonOrNull } from './gate-check.ts';
 import { newId } from './lib.ts';
-import { publishReplies, queueSend } from './chat-queue.ts';
+import { queueSend } from './chat-queue.ts';
 
 /** What a blocker wake says about the two client decisions the Architect settles by rule, not by citation. */
 const blockerKinds = ['blocker_raised', 'blocker_settled', 'auto_mode'];
@@ -278,13 +278,10 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
     ...autoLine,
     ...parts.map((p) => p.steps),
   ].join('\n');
-  const cleared = await queueSend(conn, ctx, chatId, text);
+  // A wake carries no message id, so it leaves the Architect's suggested replies in place (D10, card replies-fix).
+  await queueSend(conn, ctx, chatId, text);
   await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
   await exec(conn, 'UPDATE initiatives SET architect_woken_at = ?, architect_wake_pending = NULL WHERE id = ?', [now, initiativeId]);
-  // Published before the caller commits. The wake runs inside a transaction that its caller commits: emit's, or the one of
-  // flushArchitectWakes in the scheduler tick. The event carries no row, only the clear, so a rolled-back wake leaves the
-  // buttons hidden until the room next loads the chat, which reads them from the database again.
-  if (cleared) publishReplies(chatId, null);
 }
 
 /** Sends the batched questions whose interval is over. Runs in the scheduler tick. */

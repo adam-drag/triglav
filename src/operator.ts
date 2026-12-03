@@ -8,7 +8,10 @@ import { getJob, listJobs } from './jobs.ts';
 import { roleModelsView } from './models.ts';
 import { listJobRequests } from './job-requests.ts';
 import { ACTIONS, proposeAction } from './operator-actions.ts';
-import { AppError } from './lib.ts';
+import { AppError, forbidden } from './lib.ts';
+import { queryOne, exec } from './db.ts';
+import { publishReplies } from './chat-queue.ts';
+import { checkReplies, REPLIES_MAX, REPLY_MAX } from './chat-replies.ts';
 import { planLimits, recentLaunches, resumeList, usageReport } from './telemetry.ts';
 
 /**
@@ -86,5 +89,25 @@ export function buildOperatorServer(ctx: Ctx, chatId: string): McpServer {
       }) as any,
     );
   }
+  // Not READ: it writes the chat's own buttons. The chat comes from the token's closure; no argument names one.
+  server.registerTool(
+    'suggest_replies',
+    {
+      description: `Offer the Client one-click replies to your latest message: up to ${REPLIES_MAX} lines, each at most ${REPLY_MAX} characters, shown as buttons under it once your turn ends. A click sends that exact text to you as the Client's message. Offer them only when you ask the Client to choose between options, one reply per option, each a complete answer. A call replaces the replies on offer. They stay until the Client sends a message (typed or a click) or you call this again; a [Triglav] notice does not remove them. Call it with an empty list to take them back. Never mention buttons you did not offer.`,
+      inputSchema: { replies: z.array(z.string()).describe(`0 to ${REPLIES_MAX} replies, each one line of at most ${REPLY_MAX} characters. An empty list clears the buttons.`) },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (async ({ replies }: { replies: string[] }) => {
+      try {
+        const clean = checkReplies(replies);
+        if (!(await queryOne(ctx.pool, `SELECT id FROM chats WHERE id = ? AND kind = 'operator'`, [chatId]))) throw forbidden('This chat is not an Operator chat.');
+        await exec(ctx.pool, `UPDATE chats SET suggested_replies = ? WHERE id = ?`, [clean.length ? JSON.stringify(clean) : null, chatId]);
+        publishReplies(chatId, clean.length ? clean : null);
+        return reply({ replies: clean });
+      } catch (error) {
+        return failure(error);
+      }
+    }) as any,
+  );
   return server;
 }

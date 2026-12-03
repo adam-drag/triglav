@@ -1,4 +1,4 @@
-import { expect, BASE, clientFetch, RUNNER_KEY, test } from './fixtures.ts';
+import { expect, BASE, clientFetch, RUNNER_KEY, SimAgent, test } from './fixtures.ts';
 import { ArchitectSim } from './architect-sim.ts';
 
 // D10 end to end on the :7401 stack: the Architect offers two replies, the room shows them as buttons under its latest
@@ -85,5 +85,56 @@ test('the Architect offers two replies, a click sends the exact text, and the bu
     if (command?.kind === 'send' && command.chat_id === chatId) clicked = command;
   }
   expect(clicked).toMatchObject({ kind: 'send', text: 'Use the app host' });
+  await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'state', state: 'idle' }] });
+});
+
+test('a Triglav wake after the question leaves the buttons in place, and a click still sends the text', async ({ page, consoleErrors: _ }) => {
+  const key = `replies-wake-${Date.now().toString(36)}`;
+  const card = { kind: 'card', id: 'a', title: 'PDF endpoint', repo: 'app', wave: 'W-1', deps: [], decisions: ['D1'], goal: 'Build it.', scope: ['One change'], out: [], accept: ['It works'], verify: ['Run the tests'], traps: [], safety: [], dod: [], gates: [] };
+  const design = { format: 1, title: 'Wake e2e', blocks: [{ kind: 'wave', id: 'W-1', title: 'Wave one', when: 'Now', jobs: ['a'] }, { kind: 'decision', id: 'D1', title: 'App host', body: 'Links use the app host.' }, card] };
+  const body = { key, title: `Replies wake ${key}`, repos: [{ slug: 'app', path: `/nonexistent-e2e/${key}`, base: 'main', github: 'owner/app' }], source: 'e2e', doc: design };
+  expect((await clientFetch(`${BASE}/api/initiatives`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).status).toBe(200);
+  const chatId = String((await (await clientFetch(`${BASE}/api/initiatives/${key}`)).json()).initiative.chat_id);
+  const started = await (await clientFetch(`${BASE}/api/initiatives/${key}/cards/a/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ started_from_version: 1 }) })).json();
+  await runnerCall(`/api/runner/${started.launch_id}/done`, { result: 'ok: started' });
+  const staff = await SimAgent.register({ role: 'staff', nickname: `replies-wake-${Date.now().toString(36)}`, runtime: 'claude-code' });
+  const job = await staff.call('register_job', { request_id: started.request_id, title: 'PDF endpoint' });
+
+  // The Architect asks a question and offers two replies; its turn ends.
+  const { token } = await runnerCall(`/api/runner/chat/${chatId}/token`);
+  const architect = await ArchitectSim.connect(token);
+  await architect.call('suggest_replies', { replies: ['Use the app host', 'Use the CDN'] });
+  await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'message', role: 'operator', text: 'Which host? Pick one below.' }, { type: 'state', state: 'idle' }] });
+  await page.goto(`/#/initiatives/${key}`);
+  const pane = page.getByTestId('architect-pane');
+  await expect(pane.getByTestId('suggested-reply')).toHaveCount(2);
+
+  // Staff asks a question: Triglav wakes the Architect. The wake is taken by the runner and the turn ends.
+  await staff.call('post_message', { job_id: String(job.job_id), type: 'discussion', body: 'Which host do the links use?' });
+  let wake: any = null;
+  for (let i = 0; i < 50 && !wake; i++) {
+    const { command } = await runnerCall('/api/runner/chat/next');
+    if (command?.kind === 'send' && command.chat_id === chatId && String(command.text).includes('Which host do the links use?')) wake = command;
+  }
+  expect(wake, 'the Staff question woke the Architect').toBeTruthy();
+  expect(wake.from_client).toBe(false);
+  await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'state', state: 'idle' }] });
+
+  // The buttons are still there, in the database and in the room.
+  expect((await (await clientFetch(`${BASE}/api/architect-chats/${chatId}`)).json()).suggested_replies).toEqual(['Use the app host', 'Use the CDN']);
+  await expect(pane.getByTestId('suggested-reply')).toHaveCount(2);
+
+  // A click is the Client's message: it clears them.
+  await pane.getByTestId('suggested-reply').first().click();
+  await expect(pane.getByTestId('chat-client').last()).toHaveText('Use the app host');
+  await expect(pane.getByTestId('suggested-reply')).toHaveCount(0);
+
+  // The runner takes the click's message, so no command is left in the shared queue for another spec.
+  let clicked: any = null;
+  for (let i = 0; i < 50 && !clicked; i++) {
+    const { command } = await runnerCall('/api/runner/chat/next');
+    if (command?.kind === 'send' && command.chat_id === chatId) clicked = command;
+  }
+  expect(clicked).toMatchObject({ text: 'Use the app host', from_client: true });
   await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'state', state: 'idle' }] });
 });

@@ -48,10 +48,11 @@ export function publishReplies(chatId: string, replies: string[] | null) {
 }
 
 /**
- * Queues a message for a chat's process (a 'send' command) and clears the replies on offer, in the caller's transaction.
- * Every message to an Architect goes through here: the Client's, a Triglav wake, a notice to the Operator. Returns whether
- * replies were cleared, so the caller can publish the clear once the transaction has committed. Nothing else clears them:
- * the Architect's own message does not, since its replies usually come before that message is stored.
+ * Queues a message for a chat's process (a 'send' command) in the caller's transaction. Every message to an agent goes
+ * through here: the Client's, a Triglav wake, a notice to the Operator. Only a Client message clears the replies on offer
+ * (D10 of the replies-fix card): it names its stored message, a wake or a notice passes null and leaves them. Returns whether
+ * replies were cleared, so the caller can publish the clear once the transaction has committed. The agent's own message does
+ * not clear them, since its replies usually come before that message is stored.
  * messageId is the stored message the command carries (the Client's message, whose images the runner reads), or null.
  */
 export async function queueSend(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, text: string, messageId: number | null = null): Promise<boolean> {
@@ -61,6 +62,7 @@ export async function queueSend(conn: Parameters<typeof exec>[0], ctx: Ctx, chat
   const restart = chat && Number(chat.restart_pending) === 1 ? 1 : 0;
   if (restart) await exec(conn, `UPDATE chats SET restart_pending = 0 WHERE id = ?`, [chatId]);
   await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, restart, created_at) VALUES (?, 'send', ?, ?, ?, ?)`, [chatId, text, messageId, restart, ctx.clock.now()]);
+  if (messageId == null) return false;
   const res = await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId]);
   return res.affectedRows > 0;
 }
