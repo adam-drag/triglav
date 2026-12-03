@@ -180,7 +180,10 @@ describe.skipIf(!TEST_DB_URL)('the Operator chat', () => {
     const client = new Client({ name: 'test', version: '0' });
     await client.connect(clientSide);
     const { tools } = await client.listTools();
-    const reads = tools.filter((t) => !t.name.startsWith('propose_'));
+    // suggest_replies is the one write that is not a propose_ tool: it sets the buttons of its own chat.
+    const suggest = tools.find((t) => t.name === 'suggest_replies')!;
+    expect(suggest.annotations?.readOnlyHint).toBe(false);
+    const reads = tools.filter((t) => !t.name.startsWith('propose_') && t.name !== 'suggest_replies');
     expect(reads.map((t) => t.name).sort()).toEqual(['client_decisions', 'get_agent', 'get_job', 'launches', 'list_agents', 'list_jobs', 'overview', 'usage']);
     for (const t of reads) expect(t.annotations?.readOnlyHint, t.name).toBe(true);
     const overview: any = await client.callTool({ name: 'overview', arguments: {} });

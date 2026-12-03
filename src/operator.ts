@@ -93,7 +93,7 @@ export function buildOperatorServer(ctx: Ctx, chatId: string): McpServer {
   server.registerTool(
     'suggest_replies',
     {
-      description: `Offer the Client one-click replies to your latest message: 1 to ${REPLIES_MAX} lines, each at most ${REPLY_MAX} characters, shown as buttons under it once your turn ends. A click sends that exact text to you as the Client's message. Offer them only when you ask the Client to choose between options, one reply per option, each a complete answer. A call replaces the replies on offer. They stay until the Client sends a message (typed or a click) or you call this again; a [Triglav] notice does not remove them. Call it with an empty list to take them back. Never mention buttons you did not offer.`,
+      description: `Offer the Client one-click replies to your latest message: up to ${REPLIES_MAX} lines, each at most ${REPLY_MAX} characters, shown as buttons under it once your turn ends. A click sends that exact text to you as the Client's message. Offer them only when you ask the Client to choose between options, one reply per option, each a complete answer. A call replaces the replies on offer. They stay until the Client sends a message (typed or a click) or you call this again; a [Triglav] notice does not remove them. Call it with an empty list to take them back. Never mention buttons you did not offer.`,
       inputSchema: { replies: z.array(z.string()).describe(`0 to ${REPLIES_MAX} replies, each one line of at most ${REPLY_MAX} characters. An empty list clears the buttons.`) },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
