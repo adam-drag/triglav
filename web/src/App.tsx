@@ -390,7 +390,7 @@ export function App() {
   else if (page === 'guide') body = <GuidePage />;
   else if (page === 'security') body = <SecurityPage version={version} />;
   else if (page === 'operator') body = <OperatorPage chatId={id} version={version} />;
-  else if (page === 'initiatives' && id) body = <InitiativePage key={id} k={id} version={version} at={route.slice(2)} inbox={(open, v) => <RoomInbox k={id} version={v} names={names} open={open} />} />;
+  else if (page === 'initiatives' && id) body = <InitiativePage key={id} k={id} version={version} at={route.slice(2)} inbox={(open, v) => <RoomInbox k={id} version={v} names={names} open={open} />} overview={(v) => <OverviewTab k={id} version={v} />} />;
   else if (page === 'initiatives')
     body = (
       <InitiativesPage>
@@ -2582,6 +2582,52 @@ function InitiativeGrid({ shown, groups, none }: { shown: InitiativeSummary[]; g
       {shown.map((s) => (
         <InitiativeCard key={s.key} s={s} group={byKey.get(s.key)} />
       ))}
+    </div>
+  );
+}
+
+/**
+ * The room's Overview tab (design D5): the tiles, open jobs, agents and latest activity of this initiative only, from one
+ * route. It reloads on the live version like Home. The waits tile is the same count as the strip above it.
+ */
+function OverviewTab({ k, version }: { k: string; version: number }) {
+  const ov = useData<Json>(`/api/initiatives/${k}/overview`, version);
+  const inbox = useData<InitiativeGroupData[]>(`/api/initiative-inbox?key=${encodeURIComponent(k)}`, version);
+  const work = useWorkNow();
+  if (ov.error) return <p className="error">{ov.error}</p>;
+  if (!ov.data) return <p className="muted">Loading...</p>;
+  const d = ov.data;
+  const states = d.cards.states as Record<string, number>;
+  const jobs = rankJobs((d.jobs as Json[]).filter((j) => !CLOSED.has(j.status)));
+  const needs = inbox.data?.[0] ? initiativeNeeds(inbox.data[0]) : 0;
+  const closed = d.jobs_closed as { done: number; cancelled: number };
+  const tiles = [
+    { label: 'Cards', value: d.cards.total as number, note: Object.entries(states).map(([s, n]) => `${n} ${s.replaceAll('_', ' ')}`).join(', ') || 'no cards', tone: '' },
+    { label: 'Jobs running', value: d.jobs_running as number, note: `${closed.done} done, ${closed.cancelled} cancelled`, tone: d.jobs_running ? 'good' : '' },
+    { label: 'Open blockers', value: d.open_blockers as number, note: 'on this project\'s jobs', tone: d.open_blockers ? 'warn' : '' },
+    { label: 'Waits for you', value: needs, note: needs ? 'decisions and reviews above' : 'nothing waiting', tone: needs ? 'warn' : '' },
+  ];
+  return (
+    <div className="dash" data-testid="room-overview">
+      <Tiles tiles={tiles} />
+      <section className="dash-card">
+        <div className="section-head">
+          <h2>Open jobs</h2>
+        </div>
+        {jobs.length === 0 ? <p className="muted">No job is open.</p> : <JobTable jobs={jobs} testid="overview-job" />}
+      </section>
+      <section className="dash-card">
+        <div className="section-head">
+          <h2>Agents</h2>
+        </div>
+        {(d.agents as Json[]).length === 0 ? <p className="muted">No Staff or Senior is on an open job.</p> : <AgentRows agents={d.agents as Json[]} work={work} testid="overview-agent" />}
+      </section>
+      <section className="dash-card">
+        <div className="section-head">
+          <h2>Activity</h2>
+        </div>
+        <FeedList items={d.activity as Json[]} />
+      </section>
     </div>
   );
 }
