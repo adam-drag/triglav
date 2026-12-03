@@ -49,6 +49,7 @@ test('in auto mode the Architect marks a PR ready without a Confirm and resolves
   await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'action_result', action_id: host.action_id, ok: true, text: 'Marked owner/app#12 ready for review.' }] });
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const card = page.getByTestId('chat-action').filter({ hasText: 'owner/app#12' });
   await expect(card).toHaveAttribute('data-auto', 'true');
   await expect(card).toContainText('The Architect ran this in auto mode, without a Confirm:');

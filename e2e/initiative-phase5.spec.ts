@@ -23,6 +23,7 @@ const PLAIN = 'Adam decided this in a meeting on 2026-11-13, with these answers 
 test('a Quote button and a selection put chips in the Architect composer, and the message holds the stored text', async ({ page }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-version')).toHaveValue('17');
   const d16 = page.locator('[data-testid="design-block"][data-id="D16"]');
   await d16.getByTestId('quote-block').click();
@@ -64,6 +65,7 @@ test('the room has no horizontal scroll at 375 px, and the chat toggle works', a
   const key = await seed();
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-version')).toHaveValue('17');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByTestId('pane-architect').click();
@@ -77,6 +79,7 @@ test('the room has no horizontal scroll at 375 px, and the chat toggle works', a
 test('Download as markdown links to the chosen version, which the Client session fetches as a file', async ({ page }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-version')).toHaveValue('17');
   const href = await page.getByTestId('download-markdown').getAttribute('href');
   expect(href).toBe(`/api/initiatives/${key}/versions/17/markdown`);
@@ -107,6 +110,7 @@ test('a your-step card shows its steps, and a Copy button for the first command 
     ],
   });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const job = (await openCard(page, 'PDF endpoint')).getByTestId('job-card');
   await expect(job).toHaveAttribute('data-state', 'your_step');
@@ -135,6 +139,7 @@ test('a merged gate that a check marked puts the PR and merge date on the card w
   await serveRunner({ prNumber: 51, mergeSha: MERGE, dir, done: async () => (await stateOf(key, 'b')) === 'ready', timeoutMs: 170_000 });
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const source = (await openCard(page, 'PDF endpoint')).getByTestId('design-block');
   const line = source.getByTestId('source-merged');
@@ -201,6 +206,7 @@ test('a delegated answer with a code citation shows its Checked line in the room
   // The answer is posted and listed to review in the room's strip, with the commit and the age of the check. Nothing waits on
   // an answer to review, so the strip starts closed.
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const toggle = page.getByTestId('room-inbox-toggle');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();

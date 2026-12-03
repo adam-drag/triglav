@@ -98,6 +98,7 @@ test('a room shows its cards, starts a ready card with its prompt, and a merged 
   const cardOf = (title: string) => openCard(page, title);
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   await expect((await cardOf('PDF endpoint')).getByTestId('job-state')).toHaveText('Ready');
   await expect((await cardOf('Export button')).getByTestId('job-state')).toHaveText('Locked');
@@ -195,6 +196,7 @@ test('what can I start now matches the Plan tab: the Architect, the pill, the ca
   expect(lockedPreview.reasons.some((r: string) => r.startsWith('Open: '))).toBe(true);
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const cardOf = (title: string) => openCard(page, title);
   for (const k of Object.keys(titles)) {
@@ -210,6 +212,7 @@ test('what can I start now matches the Plan tab: the Architect, the pill, the ca
   // A ready card whose prompt is over the limit: the Plan tab shows the reason in place of Start, and the preview refuses it.
   const bigKey = await seedBig();
   await page.goto(`/#/initiatives/${bigKey}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const big = await cardOf('Big prompt');
   await expect(big.getByTestId('job-state')).toHaveText('Ready');
