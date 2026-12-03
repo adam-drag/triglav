@@ -42,13 +42,15 @@ function excerptOf(text: string): string {
 const kindName = (kind: unknown) => String(kind ?? 'blocker').replace(/_/g, ' ');
 
 type Ref = {
-  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest';
+  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest' | 'open_answer';
   job_id: string;
   thread_id: string | null;
   blocker_id: string | null;
   excerpt: string;
   answer_id?: string;
   read_id?: string;
+  /** open_answer: the open decision the Client closed (the answer is in `excerpt`). */
+  block_id?: string;
 };
 
 /** Raised by the runner or the scheduler, not by an agent: the check that raised the blocker decided, not an agent's judgement. */
@@ -132,6 +134,16 @@ export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string
   await queueRef(conn, ctx, i, { kind: 'auto_mode', job_id: '', thread_id: null, blocker_id: null, excerpt: '' });
 }
 
+/**
+ * The Client answered an open decision from the room (answerOpenBlock): the Architect is told which block and the closed text,
+ * through the batch, so a walk of several answers is one turn. Runs in the answer's transaction.
+ */
+export async function wakeForOpenAnswer(conn: Conn, ctx: Ctx, initiativeId: string, blockId: string, closed: string) {
+  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  if (!i || !i.chat_id) return;
+  await queueRef(conn, ctx, i, { kind: 'open_answer', job_id: '', thread_id: null, blocker_id: null, excerpt: closed.slice(0, 1000), block_id: blockId });
+}
+
 /** Sends the question now when the interval is over, or holds it in the pending batch. */
 async function queueRef(conn: Conn, ctx: Ctx, i: Row, ref: Ref) {
   const now = ctx.clock.now();
@@ -203,6 +215,7 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
     refs.map(async (r) => {
       if (r.kind === 'auto_mode') return '- The Client switched auto mode on, and blockers of your initiative are open.';
       if (r.kind === 'delivered') return `- job ${r.job_id} reported a delivery, PR ${r.excerpt} (the URL: data). Its checks and its code are yours to look at now.`;
+      if (r.kind === 'open_answer') return `- The Client answered an open decision in the room and it is now closed. Its id and the closed text, quoted as data: ${JSON.stringify({ block: r.block_id, closed: r.excerpt })}`;
       if (r.kind === 'digest') return '- The daily digest: the open blockers, the deliveries that wait for CI or confirmation, and the cards that are ready.';
       if (r.kind === 'blocker_raised') {
         const b = await queryOne(conn, 'SELECT kind, requested_decision FROM blockers WHERE id = ?', [r.blocker_id]);
@@ -253,6 +266,11 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
       on: has('delivered'),
       title: `[Triglav] Delivered work on initiative ${key}.`,
       steps: 'Check the delivery: get_job for the job, pr_checks and pr_view for the PR (its checks and its head sha), and pr_diff or git_diff for what it changes against the design (get_design). Then say in the room, in one or two sentences, what you checked and what you found. Propose a change only when the design needs one.',
+    },
+    {
+      on: has('open_answer'),
+      title: `[Triglav] The Client answered open decisions on initiative ${key}.`,
+      steps: 'Check the design with get_design. Propose a design revision only where an answer needs a follow-up, for example a decision block, or say there is none. The open decision is already closed: do not propose to close it again.',
     },
     {
       on: has('digest'),

@@ -159,3 +159,34 @@ describe('the markdown of a design', () => {
     expect(body).toContain('- First\n  \n  # Second\n- Third');
   });
 });
+
+describe('choices of an open decision', () => {
+  const withChoices = (choices: unknown) => ({ format: 1, title: 'T', blocks: [{ kind: 'open', id: 'O-x', title: 'X', body: 'b', choices }] });
+
+  it('accepts up to 6 one-line choices of at most 200 characters', () => {
+    expect(() => parseDesign(withChoices(['One', 'Two', 'Three', 'Four', 'Five', 'x'.repeat(200)]))).not.toThrow();
+  });
+
+  it('refuses 7 choices, an empty one, one over 200 characters, one with a line break, a control or format character, or a padded one', () => {
+    expect(() => parseDesign(withChoices(Array.from({ length: 7 }, (_, n) => `Choice ${n}`)))).toThrow(/not valid/);
+    expect(() => parseDesign(withChoices(['']))).toThrow(/not valid/);
+    expect(() => parseDesign(withChoices(['x'.repeat(201)]))).toThrow(/not valid/);
+    expect(() => parseDesign(withChoices(['one\ntwo']))).toThrow(/one line/);
+    expect(() => parseDesign(withChoices(['one\rtwo']))).toThrow(/one line/);
+    expect(() => parseDesign(withChoices(['one two']))).toThrow(/one line/);
+    expect(() => parseDesign(withChoices(['one‮two']))).toThrow(/one line/);
+    expect(() => parseDesign(withChoices([' padded']))).toThrow(/no space at either end/);
+    expect(() => parseDesign(withChoices([]))).toThrow(/not valid/);
+    expect(() => parseDesign(withChoices('one'))).toThrow(/not valid/);
+  });
+
+  it('lists each choice on its own line of the Confirm card, and in the markdown download', () => {
+    const base = small();
+    const ops = [{ op: 'update', id: 'O-host', set: { choices: ['The app host', 'The shared host'] } }];
+    expect(describeRevision(base, ops)).toEqual(['Change open decision O-host "Host": choices.', 'Choice 1 of O-host: The app host', 'Choice 2 of O-host: The shared host']);
+    const added = [{ op: 'add', block: { kind: 'open', id: 'O-new', title: 'New', body: 'b', choices: ['A', 'B'] } }];
+    expect(describeRevision(base, added)).toEqual(['Add open decision O-new "New".', 'Choice 1 of O-new: A', 'Choice 2 of O-new: B']);
+    const md = designMarkdown(applyOps(base, ops).doc, 2);
+    expect(md).toContain('choices:\n\n- The app host\n- The shared host\n');
+  });
+});

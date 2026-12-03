@@ -37,7 +37,7 @@ import { MAX_IMAGES, MAX_IMAGE_B64 } from './image-types.ts';
 import { getInitiative, importInitiative, initiativeByKey, keepGateMet, listInitiatives, revisionView, versionDiff, versionMarkdown } from './initiatives.ts';
 import { createInitiative, createInitiativeFromReport, requestDraft, setRepoGithub } from './initiative-create.ts';
 import { linkReport, reportsOfInitiative, unlinkReport } from './initiative-reports.ts';
-import { cardJobs, dismissCardChange, markGate, previewStart, recordGateOutput, startCard, startMilestone } from './initiative-jobs.ts';
+import { answerOpenBlock, cardJobs, dismissCardChange, markGate, previewStart, recordGateOutput, startCard, startMilestone } from './initiative-jobs.ts';
 import { recordPrOutput } from './architect-wake.ts';
 import { initiativeInbox } from './initiative-inbox.ts';
 import { initiativeSummaries } from './initiative-summary.ts';
@@ -647,6 +647,17 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.post('/api/initiatives/:key/reports', async (req) => linkReport(ctx, keyParam(req), z.object({ job_id: z.string().min(1).max(64) }).parse(req.body).job_id));
   app.delete('/api/initiatives/:key/reports/:job', async (req) => unlinkReport(ctx, keyParam(req), (req.params as { job: string }).job));
   app.post('/api/initiatives/:key/cards/:card/gates/:gate/mark', async (req) => markGate(ctx, keyParam(req), cardParam(req), gateParam(req), z.object({ reason: z.string().max(1000) }).parse(req.body).reason));
+  // The Client answers an open decision with a click (D9). A Client-session route; no agent tool makes this write.
+  app.post('/api/initiatives/:key/open/:id/answer', async (req) => {
+    const body = z
+      .object({
+        version: z.number().int().positive(),
+        answer: z.union([z.object({ choice: z.number().int().min(1).max(6) }).strict(), z.object({ rec: z.literal(true) }).strict(), z.object({ text: z.string().max(2000) }).strict()]),
+      })
+      .strict()
+      .parse(req.body);
+    return answerOpenBlock(ctx, keyParam(req), (req.params as { id: string }).id, body);
+  });
   // Start a job from the dashboard. The server checks the shape of every field; the runner checks the directory exists.
   const jobRequestBody = z.object({
     mode: z.enum(['link', 'prompt']),

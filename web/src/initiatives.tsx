@@ -267,7 +267,92 @@ function Block({ b, updated, open = true, onToggle, children }: { b: Json; updat
   );
 }
 
+type OpenAnswer = { choice: number } | { rec: true } | { text: string };
+type SendAnswer = (blockId: string, answer: OpenAnswer) => Promise<unknown>;
+/** The answer buttons of the Design tab: present only while the tab shows the current version. */
+const AnswerContext = createContext<{ send: SendAnswer; reload: () => void; answered: Set<string> } | null>(null);
+/** The longest typed answer; the server holds the same limit (MAX_ANSWER_TEXT in src/initiative-jobs.ts). */
+const MAX_ANSWER_TEXT = 800;
+
+/** The text of an open decision: its question, its options and its recommendation, as safe markdown. */
+export function OpenText({ b }: { b: Json }) {
+  return (
+    <>
+      <div className="block-body" data-block={b.id} data-field="body" dangerouslySetInnerHTML={md(b.body)} />
+      {b.options && <div className="block-body" dangerouslySetInnerHTML={md(`**Options.** ${b.options}`)} />}
+      {b.rec && <div className="block-body" dangerouslySetInnerHTML={md(`**Recommendation.** ${b.rec}`)} />}
+    </>
+  );
+}
+
+/**
+ * The ways to answer one undecided open decision: a button per choice, Accept recommendation, and the Client's own words. A
+ * choice is the Architect's text, so it is a React text node and never markdown or HTML. A refusal shows the server's message.
+ */
+export function AnswerForm({ b, send, reload }: { b: Json; send: SendAnswer; reload: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [own, setOwn] = useState(false);
+  const [text, setText] = useState('');
+  const choices: string[] = Array.isArray(b.choices) ? b.choices : [];
+  const go = async (answer: OpenAnswer) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await send(b.id, answer);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const typed = text.trim();
+  return (
+    <div className="answer-form" data-testid="answer-form" data-id={b.id}>
+      <div className="answer-buttons">
+        {choices.map((c, n) => (
+          <button key={n} type="button" className="answer-choice" data-testid="answer-choice" disabled={busy} onClick={() => go({ choice: n + 1 })}>
+            {c}
+          </button>
+        ))}
+        {b.rec && (
+          <button type="button" className="answer-choice" data-testid="answer-rec" disabled={busy} onClick={() => go({ rec: true })}>
+            Accept recommendation
+          </button>
+        )}
+        <button type="button" className="answer-choice" data-testid="answer-own" aria-expanded={own} disabled={busy} onClick={() => setOwn((v) => !v)}>
+          Answer in my own words
+        </button>
+      </div>
+      {own && (
+        <form
+          className="answer-own"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (typed) go({ text: typed });
+          }}
+        >
+          <textarea aria-label={`Your answer to ${b.id}`} data-testid="answer-text" rows={3} maxLength={MAX_ANSWER_TEXT} value={text} onChange={(e) => setText(e.target.value)} />
+          <button type="submit" data-testid="answer-send" disabled={busy || !typed}>
+            Send
+          </button>
+        </form>
+      )}
+      {error && (
+        <p className="error" data-testid="answer-error">
+          {error}{' '}
+          <button type="button" className="link" data-testid="answer-reload" onClick={reload}>
+            Reload
+          </button>
+        </p>
+      )}
+    </div>
+  );
+}
+
 function BlockBody({ b }: { b: Json }) {
+  const answers = useContext(AnswerContext);
   if (b.kind === 'text' || b.kind === 'decision' || b.kind === 'contract')
     return (
       <>
@@ -279,10 +364,9 @@ function BlockBody({ b }: { b: Json }) {
     return (
       <>
         {b.closed && <p className="block-closed">Closed: {b.closed}</p>}
-        <div className="block-body" data-block={b.id} data-field="body" dangerouslySetInnerHTML={md(b.body)} />
-        {b.options && <div className="block-body" dangerouslySetInnerHTML={md(`**Options.** ${b.options}`)} />}
-        {b.rec && <div className="block-body" dangerouslySetInnerHTML={md(`**Recommendation.** ${b.rec}`)} />}
+        <OpenText b={b} />
         {b.holds && <p className="muted">Holds: {b.holds}</p>}
+        {answers && !b.closed && !answers.answered.has(b.id) && <AnswerForm b={b} send={answers.send} reload={answers.reload} />}
       </>
     );
   return <Items items={b.kind === 'checkpoint' ? b.steps : b.items} />;
@@ -403,7 +487,7 @@ function reveal(el: HTMLElement) {
 
 /** The text of a block that the Design tab's filter searches: its id and its text fields. */
 function blockText(b: Json): string {
-  const parts = [b.id, b.title, b.body, b.options, b.rec, b.holds, b.closed, b.superseded_by, ...((b.steps as string[] | undefined) ?? []), ...((b.items as string[] | undefined) ?? [])];
+  const parts = [b.id, b.title, b.body, b.options, b.rec, b.holds, b.closed, b.superseded_by, ...((b.choices as string[] | undefined) ?? []), ...((b.steps as string[] | undefined) ?? []), ...((b.items as string[] | undefined) ?? [])];
   return parts.filter((p) => typeof p === 'string').join('\n').toLowerCase();
 }
 
@@ -411,7 +495,55 @@ function blockText(b: Json): string {
  * The Design tab: an outline with a filter on the left, and the sections of the design. The overview is always open; every
  * other block is a row that shows its title until it is opened, so a long design reads as a list first.
  */
-function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () => void; target: string | null; onShown: () => void }) {
+/** The walk: the first undecided open decision in design order, the next after each answer, and a line when none is left. */
+function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[]; answered: Set<string>; send: SendAnswer; reload: () => void; onClose: () => void }) {
+  const todo = blocks.filter((b) => b.kind === 'open' && !b.closed && !answered.has(b.id));
+  const b = todo[0];
+  return (
+    <div className="answer-walk" data-testid="answer-walk">
+      <div className="answer-walk-head">
+        <strong>Answer open decisions</strong>
+        <span className="muted" data-testid="answer-walk-left">
+          {todo.length} left
+        </span>
+        <button type="button" className="link" data-testid="answer-walk-close" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {b ? (
+        <div key={b.id} data-testid="answer-walk-block" data-id={b.id}>
+          <p>
+            <span className="block-id">{b.id}</span> <strong dangerouslySetInnerHTML={plainTitle(b.title)} />
+          </p>
+          <OpenText b={b} />
+          {b.holds && <p className="muted">Holds: {b.holds}</p>}
+          <AnswerForm b={b} send={send} reload={reload} />
+        </div>
+      ) : (
+        <p data-testid="answer-walk-done">Every open decision is answered.</p>
+      )}
+    </div>
+  );
+}
+
+function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k: string; data: Json; current: boolean; onChanged: () => void; onPlan: () => void; target: string | null; onShown: () => void }) {
+  const [walking, setWalking] = useState(false);
+  // The version after the last answer (the reload may not have arrived yet) and the blocks answered since the design was read.
+  const [ahead, setAhead] = useState<number | null>(null);
+  const [answered, setAnswered] = useState<Set<string>>(() => new Set());
+  const shownVersion: number = data.version.version;
+  useEffect(() => {
+    setAhead(null);
+    setAnswered(new Set());
+  }, [shownVersion, k]);
+  const send: SendAnswer = async (blockId, answer) => {
+    const r = await post<Json>(`/api/initiatives/${k}/open/${blockId}/answer`, { version: ahead ?? shownVersion, answer });
+    setAhead(r.version);
+    setAnswered((s) => new Set(s).add(blockId));
+    onChanged();
+    return r;
+  };
+  const answers = current ? { send, reload: onChanged, answered } : null;
   const [query, setQuery] = useState('');
   const [onlyUpdated, setOnlyUpdated] = useState(false);
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
@@ -457,6 +589,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
       return next;
     });
   return (
+    <AnswerContext.Provider value={answers}>
     <div className="design-layout">
       <aside className="design-outline" aria-label="Design outline" data-testid="design-outline">
         <label className="design-filter">
@@ -499,12 +632,18 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
               <div className="design-section-head">
                 <h4>{title}</h4>
                 <span className="muted">{(kind === 'open' ? Boolean(q || onlyUpdated) : shown.length !== all.length) ? `${shownCount} of ${count}` : count}</span>
+                {kind === 'open' && current && (
+                  <button type="button" className="link answer-walk-open" data-testid="answer-walk-open" aria-expanded={walking} onClick={() => setWalking((v) => !v)}>
+                    Answer open decisions
+                  </button>
+                )}
                 {rows && ids.length > 0 && (
                   <button type="button" className="link" data-testid="section-toggle-all" onClick={() => setAll(ids, !allOpen)}>
                     {allOpen ? 'Close all' : 'Open all'}
                   </button>
                 )}
               </div>
+              {kind === 'open' && current && walking && <AnswerWalk blocks={blocks} answered={answered} send={send} reload={onChanged} onClose={() => setWalking(false)} />}
               {shown.length === 0 && <p className="muted design-none">No block here matches the filter.</p>}
               {shown.map((b) =>
                 rows ? (
@@ -522,6 +661,7 @@ function DesignTab({ data, onPlan, target, onShown }: { data: Json; onPlan: () =
         })}
       </div>
     </div>
+    </AnswerContext.Provider>
   );
 }
 
@@ -1907,7 +2047,18 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
                     Research
                   </a>
                 </nav>
-                {tab === 'design' && <DesignTab data={data} onPlan={() => setTab('plan')} target={target} onShown={() => setTarget(null)} />}
+                {tab === 'design' && <DesignTab
+                    k={k}
+                    data={data}
+                    current={data.version.version === i.current_version}
+                    onChanged={() => {
+                      setNudge((n) => n + 1);
+                      reload();
+                    }}
+                    onPlan={() => setTab('plan')}
+                    target={target}
+                    onShown={() => setTarget(null)}
+                  />}
                 {tab === 'plan' && (
                   <PlanTab
                     k={k}
