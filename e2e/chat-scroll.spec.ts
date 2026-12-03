@@ -49,6 +49,12 @@ test('the chat follows a streaming reply at the bottom, lets the Client read old
     await expect(page.getByTestId('chat-partial')).toContainText('word240');
     await expect.poll(atEnd).toBe(true);
     await expect(jump).toHaveCount(0);
+    // The text reflows to more lines in a narrow window and back to fewer in a wide one: the browser moves the position when the
+    // content gets shorter, and that is not the Client scrolling away.
+    await page.setViewportSize({ width: 500, height: 560 });
+    await page.setViewportSize({ width: 1280, height: 560 });
+    await expect.poll(atEnd).toBe(true);
+    await expect(jump).toHaveCount(0);
     await expect(page.getByTestId('chat-operator')).toContainText('word299');
 
     // After reading older text, the Client's own message comes into view.
@@ -100,4 +106,10 @@ test('the Client\'s first message in an Architect chat that had none comes into 
   await expect.poll(atEnd).toBe(true);
   await expect(pane.getByTestId('chat-client')).toBeInViewport();
   await expect(pane.getByTestId('chat-jump-latest')).toHaveCount(0);
+  // The Client's message and the project's own start are queued for the runner. Take them here, so that no runner of a later spec starts a process for this chat.
+  for (let i = 0; i < 50; i++) {
+    const next = await fetch(`${BASE}/api/runner/chat/next`, { method: 'POST', headers: { authorization: `Bearer ${RUNNER_KEY}`, 'content-type': 'application/json' }, body: '{}' });
+    const { command } = (await next.json()) as { command?: { chat_id?: string; kind?: string } | null };
+    if (!command) break;
+  }
 });

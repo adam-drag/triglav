@@ -2,7 +2,7 @@
 // in e2e/architect-replies.spec.ts; the click guard is clickReply, tested at the end of this file.
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ARCHITECT_CHATS, ChatLog, OPERATOR_CHATS, clickReply, isNewClientMessage } from './chat.tsx';
+import { ARCHITECT_CHATS, ChatLog, OPERATOR_CHATS, clickReply, isFollowing, isNewClientMessage } from './chat.tsx';
 
 type Chat = Parameters<typeof ChatLog>[0]['chat'];
 
@@ -82,5 +82,16 @@ describe('isNewClientMessage', () => {
   it('does not count the same message again, or a chat with none', () => {
     expect(isNewClientMessage(5, 5, true)).toBe(false);
     expect(isNewClientMessage(null, null, true)).toBe(false);
+  });
+});
+
+describe('isFollowing', () => {
+  it('follows within 40 px of the end, judged against the height before new text grew the log', () => {
+    expect(isFollowing(1000, 1030, 543, 457)).toBe(true);
+    expect(isFollowing(1000, 1030, 400, 457)).toBe(false);
+  });
+  it('keeps following when the content got shorter and the browser clamped the position to the new end', () => {
+    // 1000 tall, at the end (543); the content shrinks to 800 and the position clamps to 343.
+    expect(isFollowing(1000, 800, 343, 457)).toBe(true);
   });
 });

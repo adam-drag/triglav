@@ -204,6 +204,15 @@ export function isNewClientMessage(last: number | null | undefined, newest: numb
   return loaded && last !== undefined && newest !== null && newest !== last;
 }
 
+/**
+ * True when a log position is within NEAR_END of the end. `seen` is the height before new text grew the log, which a scroll
+ * event or the follow effect would otherwise see already grown; when the content got shorter the browser has clamped the
+ * position, so it is judged against the height the log has now.
+ */
+export function isFollowing(seen: number, height: number, top: number, view: number): boolean {
+  return Math.min(seen, height) - top - view < NEAR_END;
+}
+
 /** How close to the end of the log, in px, still counts as reading the newest text. */
 const NEAR_END = 40;
 
@@ -232,7 +241,8 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
   const noteMove = (el: HTMLElement) => {
     if (el.scrollTop === lastTop.current) return;
     lastTop.current = el.scrollTop;
-    following.current = seenHeight.current - el.scrollTop - el.clientHeight < NEAR_END;
+    // When the content got shorter the browser clamps the position to the new end: judge it against the height it has now.
+    following.current = isFollowing(seenHeight.current, el.scrollHeight, el.scrollTop, el.clientHeight);
   };
   const toEnd = (el: HTMLElement) => {
     el.scrollTop = el.scrollHeight;
