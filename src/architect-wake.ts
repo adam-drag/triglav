@@ -135,7 +135,7 @@ export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string
 }
 
 /**
- * The Client answered an open decision from the room (answerOpenBlock): the Architect is told which block and the closed text,
+ * The Client answered an open decision from the room (its answer route): the Architect is told which block and the closed text,
  * through the batch, so a walk of several answers is one turn. Runs in the answer's transaction.
  */
 export async function wakeForOpenAnswer(conn: Conn, ctx: Ctx, initiativeId: string, blockId: string, closed: string) {
