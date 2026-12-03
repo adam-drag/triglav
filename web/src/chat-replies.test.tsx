@@ -2,7 +2,7 @@
 // in e2e/architect-replies.spec.ts; the click guard is clickReply, tested at the end of this file.
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { ARCHITECT_CHATS, ChatLog, OPERATOR_CHATS, clickReply } from './chat.tsx';
+import { ARCHITECT_CHATS, ChatLog, OPERATOR_CHATS, clickReply, isFollowing, isNewClientMessage } from './chat.tsx';
 
 type Chat = Parameters<typeof ChatLog>[0]['chat'];
 
@@ -67,5 +67,31 @@ describe('clicking a suggested reply', () => {
     });
     expect(await clickReply('Yes', false, false, runLike, send)).toBe(false);
     expect(send).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('isNewClientMessage', () => {
+  it('is not a send before the history has loaded, or on the first run after it', () => {
+    expect(isNewClientMessage(undefined, 5, true)).toBe(false);
+    expect(isNewClientMessage(null, 5, false)).toBe(false);
+  });
+  it('counts the first Client message of a chat that had none, and a later one', () => {
+    expect(isNewClientMessage(null, 5, true)).toBe(true);
+    expect(isNewClientMessage(5, 6, true)).toBe(true);
+  });
+  it('does not count the same message again, or a chat with none', () => {
+    expect(isNewClientMessage(5, 5, true)).toBe(false);
+    expect(isNewClientMessage(null, null, true)).toBe(false);
+  });
+});
+
+describe('isFollowing', () => {
+  it('follows within 40 px of the end, judged against the height before new text grew the log', () => {
+    expect(isFollowing(1000, 1030, 543, 457)).toBe(true);
+    expect(isFollowing(1000, 1030, 400, 457)).toBe(false);
+  });
+  it('keeps following when the content got shorter and the browser clamped the position to the new end', () => {
+    // 1000 tall, at the end (543); the content shrinks to 800 and the position clamps to 343.
+    expect(isFollowing(1000, 800, 343, 457)).toBe(true);
   });
 });

@@ -196,6 +196,26 @@ function SuggestedReplies({ replies, send }: { replies: string[]; send: (text: s
   );
 }
 
+/**
+ * True when the newest Client message is one this log has not seen: it is read only after the history has loaded
+ * (`last` is `undefined` before that), and a first message in a chat that had none (`last` null) counts.
+ */
+export function isNewClientMessage(last: number | null | undefined, newest: number | null, loaded: boolean): boolean {
+  return loaded && last !== undefined && newest !== null && newest !== last;
+}
+
+/**
+ * True when a log position is within NEAR_END of the end. `seen` is the height before new text grew the log, which a scroll
+ * event or the follow effect would otherwise see already grown; when the content got shorter the browser has clamped the
+ * position, so it is judged against the height the log has now.
+ */
+export function isFollowing(seen: number, height: number, top: number, view: number): boolean {
+  return Math.min(seen, height) - top - view < NEAR_END;
+}
+
+/** How close to the end of the log, in px, still counts as reading the newest text. */
+const NEAR_END = 40;
+
 /** The design blocks a chat may link to, and how the room shows one. */
 export type BlockLinks = { ids: Set<string>; show: (id: string) => void };
 
@@ -206,15 +226,61 @@ export type BlockLinks = { ids: Set<string>; show: (id: string) => void };
 export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, showKey }: { chatId: string | undefined; chat: ReturnType<typeof useChat>; who: string; empty?: React.ReactNode; onDecided?: () => void; reply?: (text: string) => Promise<unknown>; blocks?: BlockLinks; showKey?: string }) {
   const { messages, partial, state, actions, replies } = chat;
   const log = useRef<HTMLDivElement>(null);
-  // The log scrolls itself to the end, never the page: scrollIntoView would also scroll the window. A hidden log (the
-  // Architect's rail, or the chat pane a phone has switched away from) has no box to scroll, so a change of `showKey`
-  // runs this again when it may have been shown.
+  // The log scrolls itself to the end, never the page: scrollIntoView would also scroll the window. It follows new text only
+  // while the Client is within NEAR_END px of the end; a Client who scrolled up keeps their place and gets a button instead.
+  // A hidden log (the Architect's rail, or the chat pane a phone has switched away from) has no box to scroll.
+  // Whether the Client is reading the newest text is kept in `following`, and changes only when they move the log: a log that is
+  // resized (a shorter window, thumbnails above the box) has not been scrolled away. The follow effect runs after new text has
+  // grown the log, and a scroll event can still be on its way, so a move is found by comparing the position with `lastTop` (where
+  // this code last left it) and judged against `seenHeight`, the height before the growth, never the grown one.
+  const following = useRef(true);
+  const lastTop = useRef(0);
+  const seenHeight = useRef(0);
+  const [away, setAway] = useState(false);
+  /** Takes in a position the Client moved the log to: true when it is within NEAR_END of the end of the log as it was. */
+  const noteMove = (el: HTMLElement) => {
+    if (el.scrollTop === lastTop.current) return;
+    lastTop.current = el.scrollTop;
+    // When the content got shorter the browser clamps the position to the new end: judge it against the height it has now.
+    following.current = isFollowing(seenHeight.current, el.scrollHeight, el.scrollTop, el.clientHeight);
+  };
+  const toEnd = (el: HTMLElement) => {
+    el.scrollTop = el.scrollHeight;
+    lastTop.current = el.scrollTop;
+    seenHeight.current = el.scrollHeight;
+    following.current = true;
+    setAway(false);
+  };
+  // Opening the chat, its history arriving, or a change of `showKey` (the pane may have been shown) opens at the end.
+  const { loaded } = chat;
   useEffect(() => {
     const el = log.current;
-    if (el?.getClientRects().length) el.scrollTop = el.scrollHeight;
-  }, [messages.length, partial, replies?.length, showKey]);
+    if (el?.getClientRects().length) toEnd(el);
+  }, [chatId, loaded, showKey]);
   // Replies of the Architect and of the Operator show only when the agent has finished its turn. `reply` posts a suggested reply as its own text.
   const showReplies = !!reply && !!replies?.length && state !== 'working';
+  // The Client's own message always comes into view, whatever they were reading. The newest one is read as a send only after the
+  // history has loaded, so a first message in a chat that had none (the Architect's wakes and notices come first) counts too.
+  const lastClient = useRef<number | null | undefined>(undefined);
+  const newestClient = [...messages].reverse().find((m) => m.role === 'client')?.id ?? null;
+  // Read in the follow effect below. Recorded here, in an effect with no box check, so a log that was hidden while its history loaded still has its baseline.
+  const sent = useRef(false);
+  useEffect(() => {
+    sent.current = isNewClientMessage(lastClient.current, newestClient, loaded);
+    lastClient.current = loaded ? newestClient : undefined;
+  }, [newestClient, loaded]);
+  useEffect(() => {
+    const sentNow = sent.current;
+    sent.current = false;
+    const el = log.current;
+    if (!el?.getClientRects().length) return;
+    noteMove(el);
+    if (sentNow || following.current) toEnd(el);
+    else {
+      seenHeight.current = el.scrollHeight;
+      setAway(true);
+    }
+  }, [messages.length, partial, replies?.length, newestClient, showReplies, loaded]);
   // A name in code or bold that is a design block (a job card, a wave) becomes a link; the room shows that block. The scan
   // runs when the messages or the blocks change, not on each streamed word.
   const ids = blocks ? [...blocks.ids].join(',') : '';
@@ -239,7 +305,20 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
     blocks.show(name);
   };
   return (
-    <div className="chat-log" data-testid="chat-log" ref={log} onClick={jump} onKeyDown={jump}>
+    <div className="chat-log-wrap">
+    <div
+      className="chat-log"
+      data-testid="chat-log"
+      ref={log}
+      onClick={jump}
+      onKeyDown={jump}
+      onScroll={(e) => {
+        const el = e.currentTarget;
+        noteMove(el);
+        seenHeight.current = el.scrollHeight;
+        if (following.current) setAway(false);
+      }}
+    >
       {!messages.length && empty}
       {messages.map((m) =>
         m.role === 'operator' ? (
@@ -266,6 +345,12 @@ export function ChatLog({ chatId, chat, who, empty, onDecided, reply, blocks, sh
       {partial && <div className="chat-msg operator-says streaming" data-testid="chat-partial" dangerouslySetInnerHTML={{ __html: markdown.parse(partial, { async: false }) }} />}
       {state === 'working' && !partial && <div className="chat-note muted">Working...</div>}
       {showReplies && reply && <SuggestedReplies key={replies!.join('\u0000')} replies={replies!} send={reply} />}
+    </div>
+    {away && (
+      <button type="button" className="jump-latest" data-testid="chat-jump-latest" onClick={() => log.current && toEnd(log.current)}>
+        Jump to latest
+      </button>
+    )}
     </div>
   );
 }

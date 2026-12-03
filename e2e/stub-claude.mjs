@@ -37,12 +37,13 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   }
   let reply;
   if (text.includes('inject')) reply = 'Look: <img src=x onerror=alert(1)> [click](javascript:alert(1)) **bold**';
+  else if (text.includes('marathon')) reply = Array.from({ length: 300 }, (_, i) => `word${i}${i % 15 === 14 ? '\n\n' : ''}`).join(' ');
   else if (text.includes('slow')) reply = Array.from({ length: 100 }, () => 'tick').join(' ');
   else reply = `You said: ${text}. This is turn ${turn} of this process.`;
   const slow = text.includes('slow');
   for (const word of reply.split(' ')) {
     out({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: word + ' ' } } });
-    await wait(slow ? 300 : 15);
+    await wait(slow ? 300 : text.includes('marathon') ? 60 : 15);
   }
   out({ type: 'assistant', message: { content: [{ type: 'text', text: reply }] } });
   out({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: Math.floor(Date.now() / 1000) + 3600 } } } });
