@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { HOST_MCP_SCRIPT, operatorArgs, operatorMcpConfig, OperatorChats, OPERATOR_TOOLS, translate } from '../scripts/operator.ts';
+import { HOST_MCP_SCRIPT, operatorArgs, operatorMcpConfig, OperatorChats, type OperatorCommand, OPERATOR_TOOLS, translate } from '../scripts/operator.ts';
 import { cleanStalePrivateDirs, PRIVATE_DIR_PREFIX, removeAllPrivateFiles, writePrivateFile } from '../scripts/private-file.ts';
 
 const TOKEN = 'orch_chat_' + 'a'.repeat(32);
@@ -167,7 +167,7 @@ describe('the Operator process the runner starts', () => {
     });
 
   /** A stand-in for `claude`: it records its arguments and the MCP config file as it sees it, then waits for input. */
-  function fakeClaude() {
+  function fakeClaude(turns = false) {
     const dir = mkdtempSync(join(tmpdir(), 'fake-claude-'));
     const dump = join(dir, 'dump.jsonl');
     const bin = join(dir, 'claude');
@@ -178,7 +178,12 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 const path = args[args.indexOf('--mcp-config') + 1];
 fs.appendFileSync(${JSON.stringify(dump)}, JSON.stringify({ pid: process.pid, args, path, mode: (fs.statSync(path).mode & 0o777).toString(8), content: fs.readFileSync(path, 'utf8'), env: Object.keys(process.env) }) + '\\n');
-process.stdin.on('data', (d) => fs.appendFileSync(${JSON.stringify(dump + '.in')}, JSON.stringify({ pid: process.pid, text: String(d) }) + '\\n'));
+process.stdin.on('data', (d) => {
+  fs.appendFileSync(${JSON.stringify(dump + '.in')}, JSON.stringify({ pid: process.pid, text: String(d) }) + '\\n');
+  // With turns on, a message ends its turn at once, except one that says "hold"; "release" ends the held turn and its own.
+  const end = () => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
+  if (${turns}) { const t = String(d); if (t.includes('release')) { end(); end(); } else if (!t.includes('hold')) end(); }
+});
 process.stdin.resume();
 `,
     );
@@ -424,6 +429,106 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
         else process.env[k] = v;
       }
     }
+  });
+
+  /** An Architect on a scratch checkout, with a fake claude that ends its turns. Each test below starts from here. */
+  async function restartRig(fn: (r: { chats: OperatorChats; triglav: Awaited<ReturnType<typeof fakeTriglav>>; runs: ReturnType<typeof fakeClaude>['runs']; received: ReturnType<typeof fakeClaude>['received']; msg: (text: string, github?: string, restart?: boolean) => OperatorCommand; githubOf: (content: string) => string | null; states: () => (string | undefined)[] }) => Promise<void>) {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'triglav-arch-restart-')));
+    const git = (cwd: string, ...a: string[]) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'init.defaultBranch=main', ...a], { cwd, encoding: 'utf8' });
+    mkdirSync(join(home, 'origin'));
+    git(join(home, 'origin'), 'init', '-q');
+    writeFileSync(join(home, 'origin', 'a.txt'), 'a\n');
+    git(join(home, 'origin'), 'add', 'a.txt');
+    git(join(home, 'origin'), 'commit', '-qm', 'one');
+    git(home, 'clone', '-q', join(home, 'origin'), 'app');
+    git(join(home, 'app'), 'remote', 'set-url', 'origin', 'ssh://example.invalid/r');
+    const saved = { ssh: process.env.GIT_SSH_COMMAND, cfg: process.env.GIT_CONFIG_GLOBAL };
+    process.env.GIT_SSH_COMMAND = 'false;:';
+    process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+    try {
+      const triglav = await fakeTriglav();
+      const { bin, runs, received } = fakeClaude(true);
+      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {}, home, initiatives: join(home, 'initiatives') });
+      const architect = (github?: string) => ({ key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [{ slug: 'app', path: join(home, 'app'), base: 'main', ...(github ? { github } : {}) }] });
+      const msg = (text: string, github?: string, restart = false): OperatorCommand => ({ ...send(text), chat_kind: 'architect' as const, architect: architect(github), ...(restart ? { restart: true } : {}) });
+      const githubOf = (content: string) => (JSON.parse(JSON.parse(content).mcpServers.host.env.ARCHITECT_HOST_REPOS) as { github: string | null }[])[0]!.github;
+      const states = () => triglav.bodies.flatMap((b) => ((JSON.parse(b) as { events?: { type: string; state?: string }[] }).events ?? []).filter((e) => e.type === 'state').map((e) => e.state));
+      try {
+        await fn({ chats, triglav, runs, received, msg, githubOf, states });
+      } finally {
+        // Also when an assertion fails: the fake processes and their config files must not outlive the test.
+        await chats.shutdown();
+      }
+    } finally {
+      for (const [k, v] of [['GIT_SSH_COMMAND', saved.ssh], ['GIT_CONFIG_GLOBAL', saved.cfg]] as const) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  }
+
+  it('a restart send to an idle Architect ends that process and starts a fresh one that reads the new GitHub slug', async () => {
+    await restartRig(async ({ chats, runs, received, msg, githubOf, states }) => {
+      chats.handle(msg('one'));
+      await until(() => states().includes('idle'));
+      chats.handle(msg('two', 'acme/app', true));
+      await until(() => received().some((r) => r.text.includes('two')));
+      expect(runs()).toHaveLength(2);
+      expect(githubOf(runs()[0]!.content)).toBeNull();
+      expect(githubOf(runs()[1]!.content)).toBe('acme/app');
+      expect(received().find((r) => r.text.includes('two'))!.pid).toBe(runs()[1]!.pid);
+      expect(received().filter((r) => r.text.includes('two'))).toHaveLength(1);
+      await until(() => states()[states().length - 1] === 'idle');
+    });
+  });
+
+  it('a restart send to an Architect in a turn is delivered to it, and the process ends after that turn, never during it', async () => {
+    await restartRig(async ({ chats, runs, received, msg, githubOf, states }) => {
+      chats.handle(msg('hold the turn'));
+      await until(() => received().some((r) => r.text.includes('hold the turn')));
+      const pid = runs()[0]!.pid;
+      chats.handle(msg('two', 'acme/app', true));
+      await until(() => received().some((r) => r.text.includes('two')));
+      // The turn is still running: the same process got the message, and no second one was started or signalled.
+      await new Promise((r) => setTimeout(r, 400));
+      expect(received().find((r) => r.text.includes('two'))!.pid).toBe(pid);
+      expect(runs()).toHaveLength(1);
+      expect(() => process.kill(pid, 0)).not.toThrow();
+      expect(states().filter((s) => s === 'stopped')).toHaveLength(0);
+      // Ending the held turn and the queued one stops the process; the next message starts a fresh one with the new slug.
+      chats.handle(msg('release', 'acme/app'));
+      await until(() => states().includes('stopped'));
+      chats.handle(msg('three', 'acme/app'));
+      await until(() => received().some((r) => r.text.includes('three')));
+      expect(runs()).toHaveLength(2);
+      expect(githubOf(runs()[1]!.content)).toBe('acme/app');
+      expect(received().find((r) => r.text.includes('three'))!.pid).toBe(runs()[1]!.pid);
+    });
+  });
+
+  it('a restart send that reaches a start already in flight ends that process after its turns, and the next message gets the new slug', async () => {
+    await restartRig(async ({ chats, runs, received, msg, githubOf, states }) => {
+      // Both commands arrive before the first process exists: it is made from the first one's settings, which lack the slug.
+      chats.handle(msg('hold one'));
+      chats.handle(msg('release', 'acme/app', true));
+      await until(() => received().some((r) => r.text.includes('release')) && received().some((r) => r.text.includes('hold one')));
+      expect(runs()).toHaveLength(1);
+      expect(githubOf(runs()[0]!.content)).toBeNull();
+      await until(() => states().includes('stopped'));
+      chats.handle(msg('three', 'acme/app'));
+      await until(() => received().some((r) => r.text.includes('three')));
+      expect(runs()).toHaveLength(2);
+      expect(githubOf(runs()[1]!.content)).toBe('acme/app');
+    });
+  });
+
+  it('a restart send with no process starts one as usual', async () => {
+    await restartRig(async ({ chats, runs, received, msg, githubOf }) => {
+      chats.handle(msg('one', 'acme/app', true));
+      await until(() => received().some((r) => r.text.includes('one')));
+      expect(runs()).toHaveLength(1);
+      expect(githubOf(runs()[0]!.content)).toBe('acme/app');
+    });
   });
 
   it('spawns nothing for a start whose token arrives after a Stop or during shutdown, and revokes that token', async () => {

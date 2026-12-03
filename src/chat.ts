@@ -2,7 +2,7 @@ import { tx, type Ctx } from './context.ts';
 import { publish, publishReplies, queueSend } from './chat-queue.ts';
 import { exec, parseJson, query, queryOne, withTx, type Conn } from './db.ts';
 import { imageIdsOf, imagesOf, storeImages, type ChatImage } from './chat-images.ts';
-import { invalid, newId, newSecret, notFound, sha256 } from './lib.ts';
+import { conflict, invalid, newId, newSecret, notFound, sha256 } from './lib.ts';
 import { initiativeById } from './initiatives.ts';
 import { effectiveRoleModel, fallbackFor } from './models.ts';
 import { recordClaudeUsage } from './telemetry.ts';
@@ -47,8 +47,9 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
   const at = ctx.clock.now();
   const stored = await addMessage(conn, ctx, chatId, 'client', text);
   const imageIds = await storeImages(conn, chatId, stored.id, images, at);
-  await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
+  // queueSend reads the state first (a pending restart stops only an idle process), so working is set after it.
   const cleared = await queueSend(conn, ctx, chatId, text, stored.id);
+  await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
   return { message: { ...stored, images: imageIds } as ChatMessage, cleared };
 }
 
@@ -59,8 +60,8 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
 export async function notifyOperator(ctx: Ctx, chatId: string, visible: string, toOperator: string) {
   const { message, cleared } = await tx(ctx, async (conn) => {
     const m = await addMessage(conn, ctx, chatId, 'system', visible);
-    await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
     const cleared = await queueSend(conn, ctx, chatId, toOperator);
+    await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
     return { message: m, cleared };
   });
   publish(chatId, { type: 'message', message });
@@ -109,6 +110,24 @@ export async function sendChatMessage(ctx: Ctx, chatId: string, input: { text: s
   const { message, cleared } = await tx(ctx, async (conn) => {
     await chatOfKind(conn, chatId, kind, true);
     return ask(conn, ctx, chatId, text, images);
+  });
+  publish(chatId, { type: 'message', message });
+  if (cleared) publishReplies(chatId, null);
+  publish(chatId, { type: 'state', state: 'working' });
+  return { ok: true };
+}
+
+export const ALREADY_ASKED = 'The Architect has already been asked. Write to it in the chat.';
+
+/**
+ * The Client's first message to an Architect chat, sent at most once: the chat row is locked and the send is refused when the
+ * chat already has any message, so two clicks of Retry cannot both send. The caller chooses the text on the server.
+ */
+export async function sendFirstMessage(ctx: Ctx, chatId: string, text: string) {
+  const { message, cleared } = await tx(ctx, async (conn) => {
+    await chatOfKind(conn, chatId, 'architect', true);
+    if (await queryOne(conn, `SELECT id FROM chat_messages WHERE chat_id = ? LIMIT 1`, [chatId])) throw conflict(ALREADY_ASKED);
+    return ask(conn, ctx, chatId, text);
   });
   publish(chatId, { type: 'message', message });
   if (cleared) publishReplies(chatId, null);
@@ -195,7 +214,7 @@ export async function nextCommand(ctx: Ctx, waitMs: number, gone?: AbortSignal) 
     const c = await withTx(ctx.pool, async (conn) => {
       const row = await queryOne(
         conn,
-        `SELECT c.id, c.kind, c.text, c.chat_id, c.message_id, h.session_id, h.kind AS chat_kind FROM chat_commands c JOIN chats h ON h.id = c.chat_id WHERE c.taken_at IS NULL ORDER BY c.id LIMIT 1 FOR UPDATE`,
+        `SELECT c.id, c.kind, c.text, c.chat_id, c.message_id, c.restart, h.session_id, h.kind AS chat_kind FROM chat_commands c JOIN chats h ON h.id = c.chat_id WHERE c.taken_at IS NULL ORDER BY c.id LIMIT 1 FOR UPDATE`,
       );
       if (!row) return null;
       // Read before the command is marked taken: a read that fails leaves the message in the queue. On this connection: the
@@ -236,6 +255,7 @@ export async function nextCommand(ctx: Ctx, waitMs: number, gone?: AbortSignal) 
         chat_id: row.chat_id as string,
         text: (row.text as string | null) ?? '',
         session_id: (row.session_id as string | null) ?? null,
+        ...(row.kind === 'send' && Number(row.restart) === 1 ? { restart: true } : {}),
         ...(images.length ? { images: images.map((i) => ({ media_type: i.media_type, data: i.bytes.toString('base64') })) } : {}),
       };
       if (row.chat_kind !== 'architect') return command;

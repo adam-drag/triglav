@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
-import { query, queryOne } from '../src/db.ts';
+import { exec, query, queryOne } from '../src/db.ts';
 import { readEvents, STAFF_WAKE_TYPES } from '../src/events.ts';
 import { checkRequest, createImplementRequest, createJobRequest, MAX_PROMPT, readJobRequest, staffLaunchAccess } from '../src/job-requests.ts';
 import { createSpawnTicket, getJob, listJobs, registerJob, updateJob } from '../src/jobs.ts';
@@ -9,7 +9,7 @@ import { getReport, reportFeedback, submitReport } from '../src/reports.ts';
 import { approveSplit, checkSubjobs, proposeSplit, returnSplit } from '../src/splits.ts';
 import { finishLaunch, nextLaunch } from '../src/telemetry.ts';
 import { buildServer } from '../src/server.ts';
-import { createInitiativeFromReport } from '../src/initiative-create.ts';
+import { createInitiativeFromReport, requestDraft } from '../src/initiative-create.ts';
 import { getInitiative } from '../src/initiatives.ts';
 import { asClient, createTestCtx, loginCookie, TEST_DB_URL, testServerKeys } from './helpers.ts';
 
@@ -157,6 +157,12 @@ describe.skipIf(!TEST_DB_URL)('implementation jobs from a research report', () =
     // The Client's click sends the Architect its first message.
     const sent = await query(env.ctx.pool, `SELECT role, text FROM chat_messages WHERE chat_id = ?`, [got.initiative.chat_id]);
     expect(sent).toEqual([{ role: 'client', text: expect.stringMatching(/^Draft the design of this initiative from version 2 of the report/) }]);
+    // Retry (a chat that never got its message) sends the same request again, built from the stored trigger: once.
+    const text = sent[0]!.text as string;
+    await exec(env.ctx.pool, 'DELETE FROM chat_messages WHERE chat_id = ?', [got.initiative.chat_id]);
+    await requestDraft(env.ctx, made.key);
+    expect(await query(env.ctx.pool, `SELECT text FROM chat_messages WHERE chat_id = ?`, [got.initiative.chat_id])).toEqual([{ text }]);
+    await expect(requestDraft(env.ctx, made.key)).rejects.toThrow(/already been asked/);
     // A second click finds the research job done, and nothing else is made.
     await expect(createInitiativeFromReport(env.ctx, researchJobId, { version: 2, title: 'Again', repos: [] })).rejects.toThrow(/is done/);
   });

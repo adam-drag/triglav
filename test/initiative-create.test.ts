@@ -188,8 +188,8 @@ describe.skipIf(!TEST_DB_URL)('createInitiative', () => {
       const field = Object.keys(extra)[0];
       expect(refusedKeys(await withHome(undefined, () => refusal(createInitiative(env.ctx, { ...body(), ...extra }))))).toEqual([field]);
     }
-    const repoExtra = await withHome(undefined, () => refusal(createInitiative(env.ctx, body({ repos: [{ path: '/home/adam/a', base: 'main', github: 'x/y' }] }))));
-    expect(refusedKeys(repoExtra)).toEqual(['github']);
+    const repoExtra = await withHome(undefined, () => refusal(createInitiative(env.ctx, body({ repos: [{ path: '/home/adam/a', base: 'main', deploy: 'x' }] }))));
+    expect(refusedKeys(repoExtra)).toEqual(['deploy']);
   });
 
   it('refuses a title or a prompt that looks like a credential, without echoing it', async () => {
@@ -229,7 +229,7 @@ describe.skipIf(!TEST_DB_URL)('POST /api/initiatives/new', () => {
     const res = await withHome(undefined, () => asClient(app, cookie).inject({ method: 'POST', url: '/api/initiatives/new', payload: body({ title: 'Route check' }) }));
     expect(res.statusCode).toBe(200);
     const made = res.json();
-    expect(made).toEqual({ key: expect.stringMatching(/^route-check-[0-9a-f]{6}$/), version: 1, chat_id: expect.stringMatching(/^cht_/) });
+    expect(made).toEqual({ key: expect.stringMatching(/^route-check-[0-9a-f]{6}$/), version: 1, chat_id: expect.stringMatching(/^cht_/), message_error: null });
     const room = await asClient(app, cookie).inject({ method: 'GET', url: `/api/initiatives/${made.key}` });
     expect(room.statusCode).toBe(200);
     expect(room.json().initiative.key).toBe(made.key);

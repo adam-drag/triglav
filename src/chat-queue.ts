@@ -1,5 +1,5 @@
 import type { Ctx } from './context.ts';
-import { exec } from './db.ts';
+import { exec, queryOne } from './db.ts';
 import type { ChatAction, ChatMessage, ChatState } from './chat.ts';
 
 /**
@@ -55,7 +55,12 @@ export function publishReplies(chatId: string, replies: string[] | null) {
  * messageId is the stored message the command carries (the Client's message, whose images the runner reads), or null.
  */
 export async function queueSend(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, text: string, messageId: number | null = null): Promise<boolean> {
-  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, created_at) VALUES (?, 'send', ?, ?, ?)`, [chatId, text, messageId, ctx.clock.now()]);
+  // A pending restart is marked on this send, and the runner decides when to act on it: it knows whether a turn is running,
+  // which the database cannot say reliably. The flag is cleared here, so only the first send after the change restarts.
+  const chat = await queryOne(conn, `SELECT restart_pending FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
+  const restart = chat && Number(chat.restart_pending) === 1 ? 1 : 0;
+  if (restart) await exec(conn, `UPDATE chats SET restart_pending = 0 WHERE id = ?`, [chatId]);
+  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, restart, created_at) VALUES (?, 'send', ?, ?, ?, ?)`, [chatId, text, messageId, restart, ctx.clock.now()]);
   const res = await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId]);
   return res.affectedRows > 0;
 }

@@ -9,7 +9,7 @@ import { WorkLine, type WorkSource } from './work-line.tsx';
 import { resumeStep } from './resume-step.ts';
 import { expectedTokens } from './panel-tokens.ts';
 import { ChatComposer, ChatLog, markdown, useAction, useChat } from './chat.tsx';
-import { AnswerList, ArchitectRecommends, AutoDecisionList, InitiativePage, InitiativesPage, type AnswerRow, type AutoDecision, type RoomOpen } from './initiatives.tsx';
+import { AnswerList, ArchitectRecommends, AutoDecisionList, InitiativePage, InitiativesPage, rememberDraftError, type AnswerRow, type AutoDecision, type RoomOpen } from './initiatives.tsx';
 
 function useRoute(): string[] {
   const [hash, setHash] = useState(location.hash);
@@ -1490,9 +1490,10 @@ function StartInitiative({ job, reportVersion }: { job: Json; reportVersion: num
       const made = await post(`/api/jobs/${job.id}/initiative`, {
         version: reportVersion,
         title,
-        repos: repos.map((r) => ({ path: r.path, base: r.base, ...(r.slug.trim() ? { slug: r.slug.trim() } : {}) })),
+        repos: repos.map((r) => ({ path: r.path, base: r.base, ...(r.slug.trim() ? { slug: r.slug.trim() } : {}), ...(r.github.trim() ? { github: r.github.trim() } : {}) })),
         ...(note.trim() ? { note: note.trim() } : {}),
       });
+      rememberDraftError(made.key, made.message_error);
       location.hash = `#/initiatives/${made.key}`;
     });
   };
@@ -1695,7 +1696,7 @@ function KindTabs({ kind, onChange }: { kind: JobKind; onChange: (k: JobKind) =>
 
 /** The repositories of a new initiative, as the create route takes them (at most 10). The slug is optional. */
 const MAX_INITIATIVE_REPOS = 10;
-type RepoRow = { path: string; base: string; slug: string };
+type RepoRow = { path: string; base: string; slug: string; github: string };
 type InitiativeDraft = { title: string; prompt: string; repos: RepoRow[] };
 
 /** The repository rows of an initiative form: path, base branch and an optional slug, with Remove and Add. */
@@ -1717,12 +1718,16 @@ function RepoRows({ repos, setRepos, max, canRemoveLast = false }: { repos: Repo
             Slug (optional, the folder name by default)
             <input data-testid="initiative-repo-slug" value={r.slug} onChange={(e) => setRepo(i, 'slug', e.target.value)} />
           </label>
+          <label className="field-label">
+            GitHub repository (optional, owner/name)
+            <input data-testid="initiative-repo-github" placeholder="acme/app" value={r.github} onChange={(e) => setRepo(i, 'github', e.target.value)} />
+          </label>
           <button type="button" disabled={!canRemoveLast && repos.length === 1} onClick={() => setRepos((rows) => rows.filter((_, n) => n !== i))}>
             Remove
           </button>
         </div>
       ))}
-      <button type="button" data-testid="initiative-add-repo" disabled={repos.length >= max} onClick={() => setRepos((rows) => [...rows, { path: '', base: 'main', slug: '' }])}>
+      <button type="button" data-testid="initiative-add-repo" disabled={repos.length >= max} onClick={() => setRepos((rows) => [...rows, { path: '', base: 'main', slug: '', github: '' }])}>
         Add a repository
       </button>
     </>
@@ -1745,16 +1750,17 @@ function NewInitiativeForm({ draft, setDraft }: { draft: InitiativeDraft; setDra
     await act.run(async () => {
       const made = await post('/api/initiatives/new', {
         title,
-        repos: repos.map((r) => ({ path: r.path, base: r.base, ...(r.slug.trim() ? { slug: r.slug.trim() } : {}) })),
+        repos: repos.map((r) => ({ path: r.path, base: r.base, ...(r.slug.trim() ? { slug: r.slug.trim() } : {}), ...(r.github.trim() ? { github: r.github.trim() } : {}) })),
         prompt,
       });
+      rememberDraftError(made.key, made.message_error);
       location.hash = `#/initiatives/${made.key}`;
     });
   };
   return (
     <>
       <p className="muted">
-        Start a project from a title, the repositories it works in and a prompt. Triglav makes the room and its address. The room opens at version 1, whose only text is the prompt. Nothing else is started.
+        Start a project from a title, the repositories it works in and a prompt. Triglav makes the room and its address. The room opens at version 1, whose only text is the prompt, and the Architect is asked to draft the design from it. Each change it proposes waits for your Confirm, and no job starts until you start a card.
       </p>
       <form className="composer" onSubmit={submit} data-testid="new-initiative-form">
         <label className="field-label">
@@ -1787,7 +1793,7 @@ function NewJobPage({ version, start }: { version: number; start?: string }) {
   const list = useData<Json[]>('/api/job-requests', version);
   const [kind, setKind] = useState<JobKind>(start === 'research' || start === 'initiative' ? start : 'implement');
   // The New initiative draft lives here, not in its form: switching kind unmounts the form, and the draft must survive that.
-  const [initiative, setInitiative] = useState<InitiativeDraft>({ title: '', prompt: '', repos: [{ path: '', base: 'main', slug: '' }] });
+  const [initiative, setInitiative] = useState<InitiativeDraft>({ title: '', prompt: '', repos: [{ path: '', base: 'main', slug: '', github: '' }] });
   const [sources, setSources] = useState<'code' | 'code_web'>('code');
   const [depth, setDepth] = useState<'light' | 'deep'>('light');
   const [chosenMode, setMode] = useState<'link' | 'prompt'>('link');
