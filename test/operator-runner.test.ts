@@ -498,6 +498,8 @@ process.stdin.resume();
     chats.handle({ ...send('b'), from_client: true, restart: true } as any);
     await until(() => states(triglav).includes('state:stopped'));
     const kinds = eventKinds(triglav);
+    // The late turn's answer was read before the stop: a process stopped at the first pause would never have printed it.
+    expect(kinds.filter((k) => k === 'message')).toHaveLength(2);
     expect(kinds.indexOf('state:stopped')).toBeGreaterThan(kinds.lastIndexOf('message'));
     expect(kinds).not.toContain('state:idle');
   });
