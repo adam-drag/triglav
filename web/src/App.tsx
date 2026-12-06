@@ -2622,7 +2622,7 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
         <div className="section-head">
           <h2>Agents</h2>
         </div>
-        {(d.agents as Json[]).length === 0 ? <p className="muted">No Staff or Senior is on an open job.</p> : <AgentRows agents={d.agents as Json[]} work={work} testid="overview-agent" />}
+        {(d.agents as Json[]).length === 0 ? <p className="muted">No Staff or Senior is on an open job.</p> : <AgentRows agents={d.agents as Json[]} work={work} testid="overview-agent" showPresence />}
       </section>
       <section className="dash-card">
         <div className="section-head">
