@@ -390,7 +390,7 @@ export function App() {
   else if (page === 'guide') body = <GuidePage />;
   else if (page === 'security') body = <SecurityPage version={version} />;
   else if (page === 'operator') body = <OperatorPage chatId={id} version={version} />;
-  else if (page === 'initiatives' && id) body = <InitiativePage key={id} k={id} version={version} at={route.slice(2)} inbox={(open, v) => <RoomInbox k={id} version={v} names={names} open={open} />} overview={(v) => <OverviewTab k={id} version={v} />} />;
+  else if (page === 'initiatives' && id) body = <InitiativePage key={id} k={id} version={version} at={route.slice(2)} inbox={(open, v) => <RoomInbox k={id} version={v} names={names} open={open} />} overview={(v) => <OverviewTab k={id} version={v + tick} />} />;
   else if (page === 'initiatives')
     body = (
       <InitiativesPage>
@@ -2599,13 +2599,15 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
   const d = ov.data;
   const states = d.cards.states as Record<string, number>;
   const jobs = rankJobs((d.jobs as Json[]).filter((j) => !CLOSED.has(j.status)));
+  // A failed inbox request is not "nothing waiting": show it as unavailable. An empty list is a real zero.
+  const needsKnown = !inbox.error;
   const needs = inbox.data?.[0] ? initiativeNeeds(inbox.data[0]) : 0;
   const closed = d.jobs_closed as { done: number; cancelled: number };
   const tiles = [
     { label: 'Cards', value: d.cards.total as number, note: Object.entries(states).map(([s, n]) => `${n} ${s.replaceAll('_', ' ')}`).join(', ') || 'no cards', tone: '' },
     { label: 'Jobs running', value: d.jobs_running as number, note: `${closed.done} done, ${closed.cancelled} cancelled`, tone: d.jobs_running ? 'good' : '' },
     { label: 'Open blockers', value: d.open_blockers as number, note: 'on this project\'s jobs', tone: d.open_blockers ? 'warn' : '' },
-    { label: 'Waits for you', value: needs, note: needs ? 'decisions, design changes and steps in the strip' : 'nothing waiting', tone: needs ? 'warn' : '' },
+    { label: 'Waits for you', value: needsKnown ? needs : '-', note: !needsKnown ? 'unavailable' : needs ? 'decisions, design changes and steps in the strip' : 'nothing waiting', tone: needs ? 'warn' : '' },
   ];
   return (
     <div className="dash" data-testid="room-overview">

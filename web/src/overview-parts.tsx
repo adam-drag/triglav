@@ -63,7 +63,7 @@ export function useWorkNow() {
   return { map: map.data, source, nowMs };
 }
 
-export type Tile = { label: string; value: number; note: string; href?: string; tone: string };
+export type Tile = { label: string; value: number | string; note: string; href?: string; tone: string };
 
 /** A row of tiles. A tile without a link is a plain box. */
 export function Tiles({ tiles, testid = (t: Tile) => `tile-${t.label.toLowerCase().replaceAll(' ', '-')}` }: { tiles: Tile[]; testid?: (t: Tile) => string }) {
