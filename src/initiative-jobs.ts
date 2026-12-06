@@ -615,7 +615,8 @@ export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, in
     } else {
       closed = `By the Client on ${date}: ${typed}`;
     }
-    closed = clip(closed, MAX_CLOSED);
+    // The recommendation and a choice may hold line breaks too; the closed text and the status line are one line.
+    closed = clip(closed.replace(/\s*[\r\n\u2028\u2029]\s*/g, ' '), MAX_CLOSED);
     const { version, statusWritten } = await writeGateVersion(conn, ctx, i, {
       trigger: 'client_edit',
       triggerRef: `open:${blockId}`,

@@ -2878,6 +2878,15 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       expect(small.closed).toBe(`By the Client on ${today()}: Neither.`);
     });
 
+    it('collapses a line break in an accepted recommendation, so the status line stays one line', async () => {
+      const key = await room(undefined, [{ ...OPEN_BLOCKS[0], rec: 'Take A.\n\nThen B.' }, OPEN_BLOCKS[1]!]);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
+      expect(out.closed).toBe(`By the Client on ${today()}: Take A. Then B.`);
+      const status = String((await blockOf(key, 'T-status')).body);
+      expect(status).toContain(`Open decision O-pick answered by the Client: ${out.closed}`);
+    });
+
     it('collapses a line break in a typed answer to one space', async () => {
       const key = await room(undefined, OPEN_BLOCKS);
       const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
