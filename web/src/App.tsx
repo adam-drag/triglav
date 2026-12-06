@@ -2605,7 +2605,7 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
     { label: 'Cards', value: d.cards.total as number, note: Object.entries(states).map(([s, n]) => `${n} ${s.replaceAll('_', ' ')}`).join(', ') || 'no cards', tone: '' },
     { label: 'Jobs running', value: d.jobs_running as number, note: `${closed.done} done, ${closed.cancelled} cancelled`, tone: d.jobs_running ? 'good' : '' },
     { label: 'Open blockers', value: d.open_blockers as number, note: 'on this project\'s jobs', tone: d.open_blockers ? 'warn' : '' },
-    { label: 'Waits for you', value: needs, note: needs ? 'decisions and reviews above' : 'nothing waiting', tone: needs ? 'warn' : '' },
+    { label: 'Waits for you', value: needs, note: needs ? 'decisions, design changes and steps in the strip' : 'nothing waiting', tone: needs ? 'warn' : '' },
   ];
   return (
     <div className="dash" data-testid="room-overview">

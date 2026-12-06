@@ -135,7 +135,7 @@ export function AgentRows({ agents, work, testid }: { agents: Json[]; work: Retu
             <span className={`dot ${now ? `now-${nowState(now, work.nowMs)}` : ''}`} />
             <span className="grow">
               <span className="dash-name">
-                <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span>
+                <a href={`#/agents/${a.id}`}>{a.nickname}</a> <span className="muted">{a.role}</span> <span className="muted" data-testid="overview-agent-presence">{a.presence}</span>
               </span>
               <WorkLine source={work.source} now={now} progress={work.map?.progress?.[a.id]} at={work.nowMs} role={a.role} presence={a.presence} />
             </span>

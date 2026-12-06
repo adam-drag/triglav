@@ -39,6 +39,7 @@ for (const width of [375, 1280]) {
       await expect(page.getByTestId('overview-job')).toHaveCount(2);
       await expect(page.getByTestId('tile-jobs-running')).toContainText('2');
       await expect(page.getByTestId('overview-agent').first()).toBeVisible();
+      await expect(page.getByTestId('overview-agent-presence').first()).toHaveText(/\S/);
       await expect(page.getByRole('heading', { name: 'Activity' })).toBeVisible();
       await expect(page.getByTestId('feed')).toContainText('raised a client decision blocker');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
