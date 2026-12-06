@@ -549,7 +549,12 @@ function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [answered, setAnswered] = useState<Set<string>>(() => new Set());
   const shownVersion: number = data.version.version;
+  const lastKey = useRef(k);
   useEffect(() => {
+    // A reload of an older version than the last answer wrote (answers are queued) must not reset the walk: wait for the reload that has caught up.
+    const same = lastKey.current === k;
+    lastKey.current = k;
+    if (same && ahead.current !== null && shownVersion < ahead.current) return;
     ahead.current = null;
     setAnswered(new Set());
   }, [shownVersion, k]);
