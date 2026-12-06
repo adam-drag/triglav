@@ -29,8 +29,8 @@ const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_TEXT = 16_000;
 /** A process nobody talks to for this long is ended. The conversation is kept, so the next message starts it again where it left off. */
 export const IDLE_MS = 20 * 60_000;
-/** The pause after a turn end that leaves nothing to answer, before the chat says idle: a late turn's init arrives within about 0.1 s (probe). */
-export const SETTLE_MS = 1000;
+/** The pause after a turn end that leaves nothing to answer, before the chat says idle: a late turn's init arrives within about 0.1 s (probe); the margin is for a slow start. */
+export const SETTLE_MS = 3000;
 
 /** What Triglav sends to start an Architect (src/chat.ts, architectStart). Every field is checked again here. */
 export type ArchitectStart = { key: string; title: string; model: string; effort: string; repos: InitiativeRepo[] };
@@ -374,7 +374,7 @@ export class OperatorChats {
    * A turn just ended. Claude Code starts the turn of a message it still holds about 0.1 s after a result (probe), so the chat
    * says idle (or the restart stop runs) only after a pause in which no `init` came. Messages still pending when the pause ends
    * were folded into a turn that already ran (or lost): nothing will answer them, so they are dropped and the chat goes idle;
-   * a turn that does start later says `working` again at its `init`. A restart mark waits for the last turn and drops nothing.
+   * a turn that does start later says `working` again at its `init`. A restart mark stops the process at that point, never earlier, so the last turn is never cut.
    */
   private armSettle(id: string, chat: Chat) {
     if (chat.settle) clearTimeout(chat.settle);
@@ -382,11 +382,8 @@ export class OperatorChats {
       chat.settle = null;
       // A chat that was stopped, or replaced by a new process, says nothing: its close handler is on the way.
       if (chat.stopping || this.chats.get(id) !== chat || chat.running) return;
-      if (chat.restartAfter) {
-        if (chat.turns.length === 0) this.stop(id);
-        return;
-      }
       chat.turns.length = 0;
+      if (chat.restartAfter) return this.stop(id);
       this.emit(id, chat, { type: 'state', state: 'idle' });
       chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
     }, this.o.settleMs ?? SETTLE_MS);

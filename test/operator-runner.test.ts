@@ -208,7 +208,7 @@ process.stdin.resume();
     const gh = join(dir, 'gh');
     writeFileSync(gh, `#!${process.execPath}\nrequire('node:fs').appendFileSync(${JSON.stringify(dump)}, JSON.stringify(process.argv.slice(2)) + '\\n');\nconsole.log('Pull request owner/app#12 is marked as ready for review');\n`);
     chmodSync(gh, 0o755);
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: '/nonexistent', gh, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: '/nonexistent', gh, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     const host = (id: string, job: Record<string, string>) => chats.handle({ kind: 'host', chat_id: CHAT, text: JSON.stringify({ action_id: id, ...job }), session_id: null });
     const results = () => triglav.bodies.filter((b) => b.includes('action_result')).map((b) => JSON.parse(b).events[0] as { action_id: string; ok: boolean; text: string });
     host('act_' + 'a'.repeat(16), { action: 'mark_pr_ready', repo: 'owner/app', pr: '12' });
@@ -227,7 +227,7 @@ process.stdin.resume();
   it('never has the chat token in its arguments, keeps it in a 0600 file, and removes the file when the process ends', async () => {
     const triglav = await fakeTriglav();
     const { bin, runs } = fakeClaude();
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     chats.handle(send('hello'));
     await until(() => runs().length === 1);
     const [run] = runs();
@@ -415,15 +415,15 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     expect(states(triglav)).toEqual(['state:working', 'state:idle', 'state:working', 'state:idle', 'state:stopped']);
   });
 
-  it('a Client message written during a ghost turn is not dropped by that turn end: it clears replies and the chat stays working', async () => {
+  it('a Client message written during a ghost turn is not removed by that turn end: it clears replies, and the chat goes idle only after the pause', async () => {
     const { triglav, chats } = await operatorChats(fakeGhost([100], 600), 60_000, 300);
     chats.handle({ ...send('a'), from_client: true });
     await until(() => states(triglav).length >= 2); // the ghost turn has started
     chats.handle({ ...send('c'), from_client: true });
     await until(() => eventKinds(triglav).includes('replies_clear')); // the ghost result is in; the pause of 300 ms is running
-    const kinds = eventKinds(triglav);
-    // c is not dropped by the ghost result: it waits for its turn through the pause (this fake never gives it one).
-    expect(kinds.indexOf('state:idle')).toBe(-1);
+    expect(eventKinds(triglav)).not.toContain('state:idle');
+    // No turn follows for c (this fake has none): the pause ends and the chat goes idle instead of staying on Working.
+    await until(() => eventKinds(triglav).includes('state:idle'));
     chats.stop(CHAT);
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
@@ -467,6 +467,30 @@ process.stdin.resume();
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
 
+  it('a restart mark whose message was absorbed by the running turn stops the process once the pause ends', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-absorb-'));
+    const bin = join(dir, 'claude');
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
+  out({ type: 'system', subtype: 'init', session_id: 's' });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'started' }] } });
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 500);
+});
+process.stdin.resume();
+`,
+    );
+    chmodSync(bin, 0o755);
+    const { triglav, chats } = await operatorChats(bin, 60_000, 200);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => triglav.bodies.some((b) => b.includes('started')));
+    chats.handle({ ...send('b'), from_client: true, restart: true } as any);
+    await until(() => states(triglav).includes('state:stopped'));
+    expect(states(triglav)).not.toContain('state:idle');
+  });
+
   it('posts a replies clear at a turn end that a queued message follows, and none for a turn with nothing queued', async () => {
     const triglav = await fakeTriglav();
     const kinds = () =>
@@ -478,7 +502,7 @@ process.stdin.resume();
         }
       });
     // An Architect start needs the runner's home and initiatives folders; the repositories are empty, so no git runs.
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     // Two messages before the first turn ends: the first turn ends with the second still waiting.
     const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] };
     chats.handle({ ...send('first'), from_client: true, chat_kind: 'architect' as const, architect });
@@ -509,7 +533,7 @@ process.stdin.resume();
     writeFileSync(bin, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(argsLog)}, JSON.stringify(process.argv.slice(2)));\nrequire('node:readline').createInterface({ input: process.stdin }).on('line', () => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n'));\n`);
     chmodSync(bin, 0o755);
     const initiatives = join(home, 'initiatives');
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), home, initiatives, model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), home, initiatives, model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [{ slug: 'app', path: join(home, 'app'), base: 'main' }] };
     chats.handle({ ...send('hello'), chat_kind: 'architect' as const, architect });
     await until(() => existsSync(argsLog) && texts().some((t) => t.startsWith('Code for the Architect')));
@@ -531,7 +555,7 @@ process.stdin.resume();
           return [];
         }
       });
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     // An Architect chat, so the clear could be posted: nothing queued at the turn end, so no clear.
     const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] };
     chats.handle({ ...send('only'), chat_kind: 'architect' as const, architect });
@@ -552,7 +576,7 @@ process.stdin.resume();
           return [];
         }
       });
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fakeTurns(), cwd: tmpdir(), logs: tmpdir(), home: tmpdir(), initiatives: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] };
     for (const [n, from_client] of from.entries()) chats.handle({ ...send(`m${n}`), from_client, ...(chatKind === 'architect' ? { chat_kind: 'architect' as const, architect } : {}) });
     await until(() => kinds().includes('state:idle'));
@@ -582,7 +606,7 @@ process.stdin.resume();
   it('starts a new process for a message that arrives after a stop while the token is still being fetched', async () => {
     const triglav = await fakeTriglav(300);
     const { bin, runs, received } = fakeClaude();
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     chats.handle(send('one'));
     chats.stop(CHAT);
     chats.handle(send('two'));
@@ -775,7 +799,7 @@ process.stdin.resume();
     const saved = process.env.TMPDIR;
     process.env.TMPDIR = mine;
     try {
-      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: join(mine, 'no-such-claude-binary'), cwd: mine, logs: mine, model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: join(mine, 'no-such-claude-binary'), cwd: mine, logs: mine, model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
       chats.handle(send('hello'));
       await until(() => triglav.posts.some((p) => p.endsWith('/events')));
       await until(() => readdirSync(mine).filter((f) => f.startsWith(PRIVATE_DIR_PREFIX)).length === 0);
@@ -805,7 +829,7 @@ process.stdin.resume();
   it('writes the images as image blocks before the text block of the same user message, and no text block when the text is empty', async () => {
     const triglav = await fakeTriglav();
     const { bin, runs, received } = fakeClaude();
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {} });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {} });
     const image = { media_type: 'image/png' as const, data: pngData };
     chats.handle({ ...send('what is wrong here?'), images: [image, image] });
     await until(() => runs().length === 1 && userMessages(received).length === 1);
