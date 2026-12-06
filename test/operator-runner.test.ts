@@ -274,6 +274,125 @@ readline.createInterface({ input: process.stdin }).on('line', () => process.stdo
     return bin;
   }
 
+  /**
+   * A stand-in for `claude` that behaves like the probed stream-json output (2.1.335): it reads messages for 150 ms, then runs
+   * one turn (`system init`, then `result`) for everything it has read; a message that arrives during a turn gets its own
+   * turn. `fold` false answers each message alone.
+   */
+  function fakeStreamTurns(fold: boolean, turnMs = 200) {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-stream-'));
+    const bin = join(dir, 'claude');
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+let queued = 0, running = false, timer = null;
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+function turn() {
+  if (running || queued === 0) return;
+  running = true;
+  queued = ${fold ? '0' : 'queued - 1'};
+  out({ type: 'system', subtype: 'init', session_id: 's' });
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'working' }] } });
+  setTimeout(() => { out({ type: 'result', subtype: 'success', is_error: false }); running = false; turn(); }, ${turnMs});
+}
+require('node:readline').createInterface({ input: process.stdin }).on('line', () => { queued++; clearTimeout(timer); timer = setTimeout(turn, 150); });
+`,
+    );
+    chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  const eventKinds = (triglav: { bodies: string[] }) =>
+    triglav.bodies.flatMap((b) => {
+      try {
+        return ((JSON.parse(b) as { events?: { type: string; state?: string }[] }).events ?? []).map((e) => (e.state ? `${e.type}:${e.state}` : e.type));
+      } catch {
+        return [];
+      }
+    });
+  const operatorChats = async (bin: string, idleMs: number) => {
+    const triglav = await fakeTriglav();
+    return { triglav, chats: new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', idleMs, log: () => {} }) };
+  };
+
+  it('goes idle and starts the idle timer when one turn end answers 2 and 3 folded messages', async () => {
+    for (const n of [2, 3]) {
+      const { triglav, chats } = await operatorChats(fakeStreamTurns(true), 400);
+      // The first message starts a turn; the others are written while it runs... they arrive before its init, so they fold.
+      for (let i = 0; i < n; i++) chats.handle({ ...send(`m${i}`), from_client: true });
+      await until(() => eventKinds(triglav).includes('state:idle'));
+      // The idle timer runs: the process is stopped after idleMs, and nothing says idle twice or working after it.
+      await until(() => eventKinds(triglav).includes('state:stopped'));
+      const kinds = eventKinds(triglav);
+      expect(kinds.filter((k) => k === 'state:idle')).toHaveLength(1);
+      expect(kinds.indexOf('state:idle')).toBeGreaterThan(kinds.lastIndexOf('state:working'));
+    }
+  });
+
+  it('stays working until the turn of a message written mid-turn ends too', async () => {
+    const { triglav, chats } = await operatorChats(fakeStreamTurns(true, 600), 60_000);
+    chats.handle({ ...send('first'), from_client: true });
+    await until(() => triglav.bodies.some((b) => b.includes('"working"') && b.includes('operator'))); // the first turn is running
+    chats.handle({ ...send('second'), from_client: true });
+    await until(() => eventKinds(triglav).includes('state:idle'));
+    const kinds = eventKinds(triglav);
+    // Two results came before the idle: the mid-turn message had its own turn.
+    expect(kinds.filter((k) => k === 'replies_clear')).toHaveLength(1);
+    chats.stop(CHAT);
+    await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
+  });
+
+  it('answers each message with its own turn as before, and clears replies only while a Client message waits', async () => {
+    const { triglav, chats } = await operatorChats(fakeStreamTurns(false), 60_000);
+    chats.handle({ ...send('a'), from_client: true });
+    chats.handle({ ...send('b'), from_client: false });
+    await until(() => eventKinds(triglav).includes('state:idle'));
+    // Turn 1 ended with only a notice waiting: no clear. Turn 2 ended with nothing waiting.
+    expect(eventKinds(triglav)).not.toContain('replies_clear');
+    chats.handle({ ...send('c'), from_client: false });
+    chats.handle({ ...send('d'), from_client: true });
+    await until(() => eventKinds(triglav).filter((k) => k === 'state:idle').length === 2);
+    expect(eventKinds(triglav).filter((k) => k === 'replies_clear').length).toBeGreaterThan(0);
+    chats.stop(CHAT);
+    await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
+  });
+
+  it('stops a restart-flagged process only after its last turn, also when folded messages ended in one result', async () => {
+    const { triglav, chats } = await operatorChats(fakeStreamTurns(true), 60_000);
+    chats.handle({ ...send('a'), from_client: true });
+    chats.handle({ ...send('b'), from_client: true });
+    chats.handle({ ...send('c'), from_client: true, restart: true } as any);
+    await until(() => eventKinds(triglav).includes('state:stopped'));
+    const kinds = eventKinds(triglav);
+    expect(kinds).not.toContain('state:idle');
+    expect(kinds.lastIndexOf('state:working')).toBeLessThan(kinds.indexOf('state:stopped'));
+  });
+
+  it('goes back to working, and holds the idle timer, when a turn starts with nothing pending (a message counted by an earlier turn end)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-ghost-'));
+    const bin = join(dir, 'claude');
+    // One message gets init+result at once; 100 ms later a second turn starts and ends 250 ms after that, with no message pending.
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
+  out({ type: 'system', subtype: 'init', session_id: 's' });
+  out({ type: 'result', subtype: 'success', is_error: false });
+  setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), 100);
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 350);
+});
+`,
+    );
+    chmodSync(bin, 0o755);
+    // idleMs 200 is shorter than the second turn (250 ms): an idle timer left running would stop the process under it.
+    const { triglav, chats } = await operatorChats(bin, 200);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => eventKinds(triglav).includes('state:stopped'));
+    const kinds = eventKinds(triglav).filter((k) => k.startsWith('state:'));
+    expect(kinds).toEqual(['state:working', 'state:idle', 'state:working', 'state:idle', 'state:stopped']);
+  });
+
   it('posts a replies clear at a turn end that a queued message follows, and none for a turn with nothing queued', async () => {
     const triglav = await fakeTriglav();
     const kinds = () =>

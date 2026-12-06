@@ -213,6 +213,12 @@ type Chat = {
   child: ChildProcessWithoutNullStreams;
   /** One entry per message written to the process and not yet answered by a turn end: whether the Client sent it. */
   turns: boolean[];
+  /**
+   * How many of the oldest `turns` entries the turn now running answers. Claude Code starts every turn with a `system init`
+   * line and folds the messages written before it into that turn, so a result ends all of them (probe, 2.1.335: 3 messages
+   * gave 2 results; a message written mid-turn got its own turn). Zero when no turn is known to run.
+   */
+  consumed: number;
   idle: NodeJS.Timeout | null;
   stopping: boolean;
   stderr: string;
@@ -430,7 +436,7 @@ export class OperatorChats {
       return null;
     }
     const child = spawn(this.o.bin, args, { cwd, env: staffStartEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
-    const chat: Chat = { child, turns: [], idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
+    const chat: Chat = { child, turns: [], consumed: 0, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
     this.chats.set(id, chat);
     child.stderr.on('data', (d) => (chat.stderr = (chat.stderr + d).slice(-2000)));
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -440,10 +446,22 @@ export class OperatorChats {
       } catch {
         return;
       }
+      if ((msg as any)?.type === 'system' && (msg as any).subtype === 'init') {
+        chat.consumed = chat.turns.length;
+        // A turn starts with nothing pending: it answers a message that was written after Claude Code took its queue and
+        // before this line was read, which an earlier turn end already counted. The chat is working until this turn's result.
+        if (chat.consumed === 0) {
+          if (chat.idle) clearTimeout(chat.idle);
+          chat.idle = null;
+          this.emit(id, chat, { type: 'state', state: 'working' });
+        }
+      }
       for (const e of translate(msg)) {
         if (e.type !== 'turn_end') this.emit(id, chat, e);
         else {
-          chat.turns.shift();
+          // The turn answered every message written before its init. Without one (none seen), it answered one.
+          chat.turns.splice(0, chat.consumed || 1);
+          chat.consumed = 0;
           if (e.error) this.emit(id, chat, { type: 'message', role: 'system', text: `The reply failed: ${e.error}` });
           // A turn ends while a queued Client message still waits: a set of replies this turn offered may belong to that message,
           // so the server clears them on this event (Staff decision dec_85cf6613db960d63). A wake or a notice that waits does
