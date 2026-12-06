@@ -180,9 +180,18 @@ const path = args[args.indexOf('--mcp-config') + 1];
 fs.appendFileSync(${JSON.stringify(dump)}, JSON.stringify({ pid: process.pid, args, path, mode: (fs.statSync(path).mode & 0o777).toString(8), content: fs.readFileSync(path, 'utf8'), env: Object.keys(process.env) }) + '\\n');
 process.stdin.on('data', (d) => {
   fs.appendFileSync(${JSON.stringify(dump + '.in')}, JSON.stringify({ pid: process.pid, text: String(d) }) + '\\n');
-  // With turns on, a message ends its turn at once, except one that says "hold"; "release" ends the held turn and its own.
-  const end = () => process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
-  if (${turns}) { const t = String(d); if (t.includes('release')) { end(); end(); } else if (!t.includes('hold')) end(); }
+  // With turns on, a message gets a turn (init, then result) at once, except one that says "hold", which holds its turn open;
+  // a message written while a turn is held waits for its own turn; "release" ends the held turn, then the waiting ones and its own.
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+  const init = () => out({ type: 'system', subtype: 'init', session_id: 's' });
+  const end = () => out({ type: 'result', subtype: 'success', is_error: false });
+  if (${turns}) {
+    const t = String(d);
+    if (t.includes('release')) { if (globalThis.held) end(); globalThis.held = false; for (let i = 0; i <= (globalThis.waiting || 0); i++) { init(); end(); } globalThis.waiting = 0; }
+    else if (globalThis.held) globalThis.waiting = (globalThis.waiting || 0) + 1;
+    else if (t.includes('hold')) { init(); globalThis.held = true; }
+    else { init(); end(); }
+  }
 });
 process.stdin.resume();
 `,
@@ -638,7 +647,7 @@ process.stdin.resume();
     try {
       const triglav = await fakeTriglav();
       const { bin, received } = fakeClaude();
-      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {}, home, initiatives: join(home, 'initiatives') });
+      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {}, home, initiatives: join(home, 'initiatives') });
       const architect = { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [{ slug: 'app', path: join(home, 'app'), base: 'main' }] };
       const msg = (text: string) => ({ ...send(text), chat_kind: 'architect' as const, architect });
       chats.handle(msg('one'));
@@ -684,7 +693,7 @@ process.stdin.resume();
     try {
       const triglav = await fakeTriglav();
       const { bin, runs, received } = fakeClaude(true);
-      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {}, home, initiatives: join(home, 'initiatives') });
+      const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {}, home, initiatives: join(home, 'initiatives') });
       const architect = (github?: string) => ({ key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [{ slug: 'app', path: join(home, 'app'), base: 'main', ...(github ? { github } : {}) }] });
       const msg = (text: string, github?: string, restart = false): OperatorCommand => ({ ...send(text), chat_kind: 'architect' as const, architect: architect(github), ...(restart ? { restart: true } : {}) });
       const githubOf = (content: string) => (JSON.parse(JSON.parse(content).mcpServers.host.env.ARCHITECT_HOST_REPOS) as { github: string | null }[])[0]!.github;
@@ -771,7 +780,7 @@ process.stdin.resume();
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'triglav-arch-late-')));
     const triglav = await fakeTriglav(300);
     const { bin, runs } = fakeClaude();
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: () => {}, home, initiatives: join(home, 'initiatives') });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: () => {}, home, initiatives: join(home, 'initiatives') });
     // An Architect with no repositories asks for its token at once; the Stop comes while the token is on its way.
     chats.handle({ ...send('one'), chat_kind: 'architect' as const, architect: { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] } });
     await until(() => triglav.posts.some((p) => p.endsWith('/token')));
@@ -849,7 +858,7 @@ process.stdin.resume();
     const triglav = await fakeTriglav();
     const { bin, runs } = fakeClaude();
     const logged: string[] = [];
-    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', log: (...a: unknown[]) => logged.push(a.map(String).join(' ')) });
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, log: (...a: unknown[]) => logged.push(a.map(String).join(' ')) });
     // One byte over 5 MB, and a text that is not a picture: both refused, each with its own reason.
     const big = Buffer.alloc(5 * 1024 * 1024 + 1, 0x41).toString('base64');
     chats.handle({ ...send('look'), images: [{ media_type: 'image/png', data: big }] });
