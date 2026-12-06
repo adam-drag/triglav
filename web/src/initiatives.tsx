@@ -225,6 +225,7 @@ function rowNote(b: Json): string | null {
  */
 function Block({ b, updated, open = true, onToggle, children }: { b: Json; updated: number | undefined; open?: boolean; onToggle?: () => void; children: ReactNode }) {
   const quote = useContext(QuoteContext);
+  const answers = useContext(AnswerContext);
   const field = quoteField(b);
   const note = onToggle ? rowNote(b) : null;
   const label = (
@@ -263,6 +264,13 @@ function Block({ b, updated, open = true, onToggle, children }: { b: Json; updat
         )}
       </div>
       {open && <div className="block-content">{children}</div>}
+      {/* An undecided open decision shows its answer buttons even while its row is closed, so the Client need not open it. */}
+      {answers && b.kind === 'open' && !b.closed && !answers.answered.has(b.id) && (
+        <div className="block-answer">
+          {!open && <OpenText b={b} />}
+          <AnswerForm b={b} send={answers.send} reload={answers.reload} />
+        </div>
+      )}
     </div>
   );
 }
@@ -352,7 +360,6 @@ export function AnswerForm({ b, send, reload }: { b: Json; send: SendAnswer; rel
 }
 
 function BlockBody({ b }: { b: Json }) {
-  const answers = useContext(AnswerContext);
   if (b.kind === 'text' || b.kind === 'decision' || b.kind === 'contract')
     return (
       <>
@@ -366,7 +373,6 @@ function BlockBody({ b }: { b: Json }) {
         {b.closed && <p className="block-closed">Closed: {b.closed}</p>}
         <OpenText b={b} />
         {b.holds && <p className="muted">Holds: {b.holds}</p>}
-        {answers && !b.closed && !answers.answered.has(b.id) && <AnswerForm b={b} send={answers.send} reload={answers.reload} />}
       </>
     );
   return <Items items={b.kind === 'checkpoint' ? b.steps : b.items} />;

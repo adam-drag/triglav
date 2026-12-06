@@ -28,6 +28,11 @@ test('the Client answers two open decisions one after another and the gated card
   await expect((await openCard(page, 'Gated card')).getByTestId('job-state')).toHaveText('Locked');
 
   await page.getByTestId('tab-design').click();
+  // Each undecided open block shows its buttons in its own row, without the walk and without opening the row.
+  const rowO2 = page.locator('[data-testid="design-block"][data-id="O-two"]');
+  await expect(rowO2.getByTestId('block-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await expect(rowO2.getByTestId('answer-choice').first()).toBeVisible();
+  await expect(rowO2.getByTestId('answer-rec')).toBeVisible();
   await page.getByTestId('answer-walk-open').click();
   const walk = page.getByTestId('answer-walk');
   await expect(walk.getByTestId('answer-walk-block')).toHaveAttribute('data-id', 'O-one');

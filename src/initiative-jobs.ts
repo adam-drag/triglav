@@ -13,8 +13,8 @@ import { assertNoSecrets, conflict, forbidden, invalid, newId, notFound } from '
 
 /**
  * Initiative jobs and gates (docs/plans/initiative-room.md, phase 2): the one gate evaluator's facts, Start from a job
- * card, manual marks, milestone starts and the runner's merged check. The design itself is changed here only by a new
- * version whose trigger is a check (`event`) or the Client's mark or milestone start (`client_edit`); a Confirm card is
+ * card, manual marks, milestone starts, the Client's answer to an open decision (`answerOpenBlock`) and the runner's merged check. The design itself is changed here only by a new
+ * version whose trigger is a check (`event`) or the Client's mark, milestone start or open answer (`client_edit`); a Confirm card is
  * never involved. A check changes only the T-status text; the PR and the merge are kept in the gate's evidence.
  */
 
