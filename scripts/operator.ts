@@ -216,12 +216,18 @@ type Chat = {
   /** One entry per message written to the process and not yet answered by a turn end: whether the Client sent it. */
   turns: boolean[];
   /**
-   * How many of the oldest `turns` entries the turn now running answers. Claude Code starts every turn with a `system init`
-   * line and folds the messages written before it into that turn, so a result ends all of them (probe, 2.1.335 and 2.1.337:
-   * 3 messages gave 2 results; a message written mid-turn got its own turn). Null when no init was seen for the turn that
-   * ends (then one result answers one message); 0 when the turn started with nothing pending (see `init` below).
+   * How many of the oldest `turns` entries the turn now running is taken to answer: all that were written when its `system
+   * init` was read. That is an upper bound, not a fact: the probes (2.1.335, 2.1.337) show 3 messages written 0.3 s apart gave
+   * 2 results, the first turn answering the first message and the second turn answering the other two, though all three were
+   * written before the first init was read. The settle pause and the ghost-init path make the state right anyway. Null when
+   * no init was seen for the turn that ends (then one result answers one message); 0 when the turn started with nothing
+   * pending (see `init` below).
    */
   consumed: number | null;
+  /** The entries the last turn end removed, kept until the next `init` or the end of the settle pause (see `init`). */
+  dropped: boolean[];
+  /** How many times the pause was extended for a restart mark with messages pending. */
+  rearms: number;
   /** Between a turn's `system init` and its `result`. */
   running: boolean;
   /** The pause after a turn end that emptied `turns`: the next turn of a message the runner read late starts within it. */
@@ -382,7 +388,10 @@ export class OperatorChats {
       chat.settle = null;
       // A chat that was stopped, or replaced by a new process, says nothing: its close handler is on the way.
       if (chat.stopping || this.chats.get(id) !== chat || chat.running) return;
+      // A restart mark with messages still pending gives a late turn more time: stopping cuts the message that carries the mark.
+      if (chat.restartAfter && chat.turns.length > 0 && chat.rearms++ < 9) return this.armSettle(id, chat);
       chat.turns.length = 0;
+      chat.dropped = [];
       if (chat.restartAfter) return this.stop(id);
       this.emit(id, chat, { type: 'state', state: 'idle' });
       chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
@@ -469,7 +478,7 @@ export class OperatorChats {
       return null;
     }
     const child = spawn(this.o.bin, args, { cwd, env: staffStartEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
-    const chat: Chat = { child, turns: [], consumed: null, running: false, settle: null, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
+    const chat: Chat = { child, turns: [], consumed: null, dropped: [], rearms: 0, running: false, settle: null, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
     this.chats.set(id, chat);
     child.stderr.on('data', (d) => (chat.stderr = (chat.stderr + d).slice(-2000)));
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -489,14 +498,21 @@ export class OperatorChats {
         chat.consumed = chat.turns.length;
         // A turn that starts with nothing pending answers a message the runner wrote after Claude Code took its queue and
         // before it read this line, which an earlier turn end already counted. Its result removes nothing; the chat is working.
-        if (chat.consumed === 0) this.emit(id, chat, { type: 'state', state: 'working' });
+        if (chat.consumed === 0) {
+          this.emit(id, chat, { type: 'state', state: 'working' });
+          // The turn that just ended answered at least the first of the entries it removed; a turn that starts now answers the
+          // rest, so a Client message among them still waited at that turn end: its replies must clear (D10).
+          if (chat.dropped.slice(1).includes(true)) this.emit(id, chat, { type: 'replies_clear' });
+        }
+        chat.dropped = [];
       }
       for (const e of translate(msg)) {
         if (e.type !== 'turn_end') this.emit(id, chat, e);
         else {
           // The turn answered every message written before its init. Without one (none seen), it answered one.
-          chat.turns.splice(0, chat.consumed ?? 1);
+          chat.dropped = chat.turns.splice(0, chat.consumed ?? 1);
           chat.consumed = null;
+          chat.rearms = 0;
           chat.running = false;
           if (e.error) this.emit(id, chat, { type: 'message', role: 'system', text: `The reply failed: ${e.error}` });
           // A turn ends while a queued Client message still waits: a set of replies this turn offered may belong to that message,

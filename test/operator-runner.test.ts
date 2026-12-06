@@ -437,6 +437,40 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
 
+  /** The probe's order: three messages written before the first init (which comes late); turn 1 answers the first, turn 2 the other two. */
+  function fakeSlowFirstInit() {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-slow-'));
+    const bin = join(dir, 'claude');
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
+  setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), 300);
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 400);
+  setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), 500);
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 700);
+});
+process.stdin.resume();
+`,
+    );
+    chmodSync(bin, 0o755);
+    return bin;
+  }
+
+  it('with all messages written before a slow first init and turn 1 answering only the first, a Client message among the rest clears replies; a wake does not', async () => {
+    for (const [second, clears] of [[true, 1], [false, 0]] as const) {
+      const { triglav, chats } = await operatorChats(fakeSlowFirstInit(), 60_000, 100);
+      chats.handle({ ...send('m1'), from_client: true });
+      chats.handle({ ...send('m2'), from_client: second });
+      chats.handle({ ...send('m3'), from_client: false });
+      await until(() => eventKinds(triglav).includes('state:idle'));
+      expect(eventKinds(triglav).filter((k) => k === 'replies_clear'), `second from client: ${second}`).toHaveLength(clears);
+      chats.stop(CHAT);
+      await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
+    }
+  });
+
   it('a restart mark that arrives during a ghost turn or the pause after a turn end waits for the turn', async () => {
     const { triglav, chats } = await operatorChats(fakeGhost([100], 600), 60_000, 300);
     chats.handle({ ...send('a'), from_client: true });
