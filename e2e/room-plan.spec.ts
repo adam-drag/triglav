@@ -83,8 +83,7 @@ test('the Plan tab maps the cards by milestone and wave, folds delivered waves a
 
 test('the Architect starts as a rail, keeps the chosen width, and opens for a quote and the \\ key', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
-  await page.goto(`/#/initiatives/${key}`);
-  await page.getByTestId('tab-design').click();
+  await page.goto(`/#/initiatives/${key}/design`);
   // The fixtures store Side for every test; this one starts with no stored width, as a new browser does.
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
@@ -121,8 +120,7 @@ test('the Architect starts as a rail, keeps the chosen width, and opens for a qu
 
 test('a message that arrives while the Architect is a rail puts a dot on it', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
-  await page.goto(`/#/initiatives/${key}`);
-  await page.getByTestId('tab-design').click();
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   await expect(page.getByTestId('architect-rail')).toBeVisible();
@@ -249,8 +247,7 @@ test('a rail opened on a chat with history shows no dot until something new arri
   const chat = String(got.initiative.chat_id);
   const post = (text: string) => clientFetch(`${BASE}/api/architect-chats/${chat}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, refs: [] }) });
   expect((await post('Written before the room opened')).ok).toBe(true);
-  await page.goto(`/#/initiatives/${key}`);
-  await page.getByTestId('tab-design').click();
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   // The history has loaded (the folded log holds it), and it lights nothing.
@@ -310,8 +307,7 @@ test('opening a folded Architect shows the latest message of a long chat', async
     const res = await clientFetch(`${BASE}/api/architect-chats/${chat}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, refs: [] }) });
     expect(res.ok, await res.clone().text()).toBe(true);
   }
-  await page.goto(`/#/initiatives/${key}`);
-  await page.getByTestId('tab-design').click();
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   // The history loads into the folded log, then the pane opens.
@@ -334,8 +330,7 @@ async function longChat(key: string): Promise<void> {
 test('a Quote that opens a folded Architect scrolls the chat, not the page', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await longChat(key);
-  await page.goto(`/#/initiatives/${key}`);
-  await page.getByTestId('tab-design').click();
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   await expect(page.getByTestId('chat-client')).toHaveCount(6);
