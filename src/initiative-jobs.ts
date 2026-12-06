@@ -576,6 +576,15 @@ function clip(text: string, max: number): string {
   return `${cut.trimEnd()}\u2026`;
 }
 
+/** Each line trimmed and the lines joined by one space; a linear pass, since a regex that eats spaces around a break backtracks on a long run of them. */
+function oneLine(text: string): string {
+  return text
+    .split(/[\r\n\u2028\u2029]+/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
 /**
  * The Client answers one open decision with a click (D9 of initiative triglav-improvements-d78adc). The write is a new
  * design version (trigger client_edit) that sets `closed` on the block, plus a status line when it fits; no Confirm card.
@@ -588,7 +597,7 @@ export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, in
   let typed: string | null = null;
   if ('text' in answer) {
     // A line break would break the one-line closed text and the status line: collapse any whitespace run that has one.
-    typed = answer.text.replace(/\s*[\r\n\u2028\u2029]\s*/g, ' ').trim();
+    typed = oneLine(answer.text);
     if (!typed) throw invalid('Write your answer first.');
     if (typed.length > MAX_ANSWER_TEXT) throw invalid(`The answer is longer than ${MAX_ANSWER_TEXT} characters.`);
     assertNoSecrets(typed);
@@ -616,7 +625,7 @@ export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, in
       closed = `By the Client on ${date}: ${typed}`;
     }
     // The recommendation and a choice may hold line breaks too; the closed text and the status line are one line.
-    closed = clip(closed.replace(/\s*[\r\n\u2028\u2029]\s*/g, ' '), MAX_CLOSED);
+    closed = clip(oneLine(closed), MAX_CLOSED);
     const { version, statusWritten } = await writeGateVersion(conn, ctx, i, {
       trigger: 'client_edit',
       triggerRef: `open:${blockId}`,

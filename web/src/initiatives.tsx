@@ -505,6 +505,13 @@ function blockText(b: Json): string {
 function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[]; answered: Set<string>; send: SendAnswer; reload: () => void; onClose: () => void }) {
   const todo = blocks.filter((b) => b.kind === 'open' && !b.closed && !answered.has(b.id));
   const b = todo[0];
+  // The button that was clicked unmounts with its decision: move focus to the next question, or to the closing line.
+  const box = useRef<HTMLDivElement>(null);
+  const first = useRef(true);
+  useEffect(() => {
+    if (first.current) first.current = false;
+    else box.current?.focus();
+  }, [b?.id]);
   return (
     <div className="answer-walk" data-testid="answer-walk">
       <div className="answer-walk-head">
@@ -517,7 +524,7 @@ function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[
         </button>
       </div>
       {b ? (
-        <div key={b.id} data-testid="answer-walk-block" data-id={b.id}>
+        <div key={b.id} ref={box} tabIndex={-1} data-testid="answer-walk-block" data-id={b.id}>
           <p>
             <span className="block-id">{b.id}</span> <strong dangerouslySetInnerHTML={plainTitle(b.title)} />
           </p>
@@ -526,7 +533,9 @@ function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[
           <AnswerForm b={b} send={send} reload={reload} />
         </div>
       ) : (
-        <p data-testid="answer-walk-done">Every open decision is answered.</p>
+        <div ref={box} tabIndex={-1}>
+          <p data-testid="answer-walk-done">Every open decision is answered.</p>
+        </div>
       )}
     </div>
   );
@@ -535,19 +544,25 @@ function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[
 function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k: string; data: Json; current: boolean; onChanged: () => void; onPlan: () => void; target: string | null; onShown: () => void }) {
   const [walking, setWalking] = useState(false);
   // The version after the last answer (the reload may not have arrived yet) and the blocks answered since the design was read.
-  const [ahead, setAhead] = useState<number | null>(null);
+  // Answers are sent one at a time, each from the version the one before it wrote, so two quick clicks never share a version.
+  const ahead = useRef<number | null>(null);
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
   const [answered, setAnswered] = useState<Set<string>>(() => new Set());
   const shownVersion: number = data.version.version;
   useEffect(() => {
-    setAhead(null);
+    ahead.current = null;
     setAnswered(new Set());
   }, [shownVersion, k]);
-  const send: SendAnswer = async (blockId, answer) => {
-    const r = await post<Json>(`/api/initiatives/${k}/open/${blockId}/answer`, { version: ahead ?? shownVersion, answer });
-    setAhead(r.version);
-    setAnswered((s) => new Set(s).add(blockId));
-    onChanged();
-    return r;
+  const send: SendAnswer = (blockId, answer) => {
+    const run = queue.current.then(async () => {
+      const r = await post<Json>(`/api/initiatives/${k}/open/${blockId}/answer`, { version: ahead.current ?? shownVersion, answer });
+      ahead.current = r.version;
+      setAnswered((s) => new Set(s).add(blockId));
+      onChanged();
+      return r;
+    });
+    queue.current = run.catch(() => undefined);
+    return run;
   };
   const answers = current ? { send, reload: onChanged, answered } : null;
   const [query, setQuery] = useState('');
