@@ -587,7 +587,8 @@ export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, in
   const answer = input.answer;
   let typed: string | null = null;
   if ('text' in answer) {
-    typed = answer.text.trim();
+    // A line break would break the one-line closed text and the status line: collapse any whitespace run that has one.
+    typed = answer.text.replace(/\s*[\r\n\u2028\u2029]\s*/g, ' ').trim();
     if (!typed) throw invalid('Write your answer first.');
     if (typed.length > MAX_ANSWER_TEXT) throw invalid(`The answer is longer than ${MAX_ANSWER_TEXT} characters.`);
     assertNoSecrets(typed);
@@ -606,13 +607,13 @@ export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, in
     if ('choice' in answer) {
       const picked = block.choices?.[answer.choice - 1];
       if (!Number.isInteger(answer.choice) || picked === undefined) throw invalid(`Open decision ${blockId} has no choice ${answer.choice}.`);
-      closed = `${picked}, by the Client on ${date}.`;
+      closed = `By the Client on ${date}: ${picked}`;
     } else if ('rec' in answer) {
       const rec = block.rec?.trim();
       if (!rec) throw invalid(`Open decision ${blockId} has no recommendation to accept.`);
-      closed = clip(`Accepted the recommendation, by the Client on ${date}: ${rec}`, MAX_CLOSED);
+      closed = `By the Client on ${date}: ${rec}`;
     } else {
-      closed = `${typed}, by the Client on ${date}.`;
+      closed = `By the Client on ${date}: ${typed}`;
     }
     closed = clip(closed, MAX_CLOSED);
     const { version, statusWritten } = await writeGateVersion(conn, ctx, i, {

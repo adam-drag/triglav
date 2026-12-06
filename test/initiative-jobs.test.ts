@@ -2829,7 +2829,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       expect((await cardJobs(env.ctx, key)).cards.find((c) => c.key === 'g')!.state).toBe('locked');
       const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: before.current_version, answer: { choice: 2 } });
       expect(out).toMatchObject({ version: before.current_version + 1, block: 'O-pick', status_written: true });
-      const closed = `<img src=x onerror=alert(1)>, by the Client on ${today()}.`;
+      const closed = `By the Client on ${today()}: <img src=x onerror=alert(1)>`;
       expect(out.closed).toBe(closed);
       expect((await blockOf(key, 'O-pick')).closed).toBe(closed);
       // The choices, the recommendation and the other blocks are untouched.
@@ -2849,7 +2849,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
       const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
       expect(out.closed.length).toBeLessThanOrEqual(1000);
-      expect(out.closed.startsWith(`Accepted the recommendation, by the Client on ${today()}: RRR`)).toBe(true);
+      expect(out.closed.startsWith(`By the Client on ${today()}: RRR`)).toBe(true);
       expect(out.closed.endsWith('…')).toBe(true);
       // The recommendation itself stays whole on the block.
       expect((await blockOf(key, 'O-pick')).rec).toHaveLength(3000);
@@ -2861,7 +2861,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const key = await room(undefined, OPEN_BLOCKS);
       const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
       const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
-      expect(out.closed).toBe(`Accepted the recommendation, by the Client on ${today()}: Take B.`);
+      expect(out.closed).toBe(`By the Client on ${today()}: Take B.`);
     });
 
     it('takes typed words, trimmed, up to 800 characters, and still fits closed at the maximum', async () => {
@@ -2872,10 +2872,17 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       await expect(answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: 'Use the key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' } })).rejects.toThrow();
       expect(await versions(key)).toBe(v);
       const max = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: `  ${'w'.repeat(800)}  ` } });
-      expect(max.closed).toBe(`${'w'.repeat(800)}, by the Client on ${today()}.`);
+      expect(max.closed).toBe(`By the Client on ${today()}: ${'w'.repeat(800)}`);
       expect(max.closed.length).toBeLessThanOrEqual(1000);
       const small = await answerOpenBlock(env.ctx, key, 'O-bare', { version: v + 1, answer: { text: ' Neither. ' } });
-      expect(small.closed).toBe(`Neither., by the Client on ${today()}.`);
+      expect(small.closed).toBe(`By the Client on ${today()}: Neither.`);
+    });
+
+    it('collapses a line break in a typed answer to one space', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: 'Take A\r\n\n  then B\u2028and C' } });
+      expect(out.closed).toBe(`By the Client on ${today()}: Take A then B and C`);
     });
 
     it('writes no version when the design moved on, the block is missing or closed, the choice or recommendation does not exist, or the initiative is archived', async () => {
@@ -2918,7 +2925,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: i.current_version, answer: { choice: 1 } });
       expect(out.status_written).toBe(false);
       expect(String((await blockOf(key, 'T-status')).body)).toHaveLength(19_990);
-      expect((await blockOf(key, 'O-pick')).closed).toContain('by the Client');
+      expect((await blockOf(key, 'O-pick')).closed).toContain('By the Client on');
       const row = await queryOne(env.ctx.pool, 'SELECT summary FROM initiative_versions WHERE initiative_id = ? AND version = ?', [i.id, out.version]);
       expect(String(row!.summary)).toContain('Open decision O-pick answered by the Client');
       expect(Number((await queryOne(env.ctx.pool, 'SELECT COUNT(*) AS n FROM initiative_gates WHERE initiative_id = ?', [i.id]))!.n)).toBe(0);
@@ -2953,7 +2960,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const after = await sendsOf(chat);
       expect(after).toHaveLength(2);
       expect(after[1]).toContain('O-bare');
-      expect(after[1]).toContain(JSON.stringify(`Neither "one", by the Client on ${today()}.`));
+      expect(after[1]).toContain(JSON.stringify(`By the Client on ${today()}: Neither "one"`));
     });
 
     it('needs the Client session, and checks the body strictly', async () => {
