@@ -439,6 +439,17 @@ require('node:readline').createInterface({ input: process.stdin }).once('line', 
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
 
+  it('a Stop during the settle pause leaves no idle behind', async () => {
+    const { triglav, chats } = await operatorChats(fakeGhost([], 0), 60_000, 300);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => states(triglav).includes('state:working'));
+    await new Promise((r) => setTimeout(r, 100)); // the result is in, the pause is running
+    chats.stop(CHAT);
+    await until(() => states(triglav).includes('state:stopped'));
+    await new Promise((r) => setTimeout(r, 500));
+    expect(states(triglav)).not.toContain('state:idle');
+  });
+
   it('posts a replies clear at a turn end that a queued message follows, and none for a turn with nothing queued', async () => {
     const triglav = await fakeTriglav();
     const kinds = () =>

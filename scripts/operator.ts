@@ -488,7 +488,8 @@ export class OperatorChats {
             if (chat.settle) clearTimeout(chat.settle);
             chat.settle = setTimeout(() => {
               chat.settle = null;
-              if (chat.turns.length > 0 || chat.running) return;
+              // A chat that was stopped, or replaced by a new process, says nothing: its close handler is on the way.
+              if (chat.stopping || this.chats.get(id) !== chat || chat.turns.length > 0 || chat.running) return;
               if (chat.restartAfter) this.stop(id);
               else {
                 this.emit(id, chat, { type: 'state', state: 'idle' });
