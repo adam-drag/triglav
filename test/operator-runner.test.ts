@@ -460,7 +460,7 @@ process.stdin.resume();
 
   it('with all messages written before a slow first init and turn 1 answering only the first, a Client message among the rest clears replies; a wake does not', async () => {
     for (const [second, clears] of [[true, 1], [false, 0]] as const) {
-      const { triglav, chats } = await operatorChats(fakeSlowFirstInit(), 60_000, 100);
+      const { triglav, chats } = await operatorChats(fakeSlowFirstInit(), 60_000, 300);
       chats.handle({ ...send('m1'), from_client: true });
       chats.handle({ ...send('m2'), from_client: second });
       chats.handle({ ...send('m3'), from_client: false });
@@ -469,6 +469,37 @@ process.stdin.resume();
       chats.stop(CHAT);
       await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
     }
+  });
+
+  it('a restart mark with a message pending waits through a late turn: the process stops only after that turn ends', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-late-'));
+    const bin = join(dir, 'claude');
+    // Turn 1 ends at 500 ms with the restart message still pending; its turn starts 250 ms later (longer than the 100 ms pause).
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+const text = (t) => out({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } });
+require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
+  out({ type: 'system', subtype: 'init', session_id: 's' });
+  text('started');
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 500);
+  setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), 750);
+  setTimeout(() => text('late turn answer'), 940);
+  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 950);
+});
+process.stdin.resume();
+`,
+    );
+    chmodSync(bin, 0o755);
+    const { triglav, chats } = await operatorChats(bin, 60_000, 100);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => triglav.bodies.some((b) => b.includes('started')));
+    chats.handle({ ...send('b'), from_client: true, restart: true } as any);
+    await until(() => states(triglav).includes('state:stopped'));
+    const kinds = eventKinds(triglav);
+    expect(kinds.indexOf('state:stopped')).toBeGreaterThan(kinds.lastIndexOf('message'));
+    expect(kinds).not.toContain('state:idle');
   });
 
   it('a restart mark that arrives during a ghost turn or the pause after a turn end waits for the turn', async () => {

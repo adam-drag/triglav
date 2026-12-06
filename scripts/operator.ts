@@ -494,7 +494,7 @@ export class OperatorChats {
         if (chat.idle) clearTimeout(chat.idle);
         chat.idle = null;
         chat.running = true;
-        // Claude Code folds every message written before this line into the turn it starts.
+        // Claude Code answers the messages written before this line in the turn it starts or in the next one (an upper bound).
         chat.consumed = chat.turns.length;
         // A turn that starts with nothing pending answers a message the runner wrote after Claude Code took its queue and
         // before it read this line, which an earlier turn end already counted. Its result removes nothing; the chat is working.
@@ -509,7 +509,7 @@ export class OperatorChats {
       for (const e of translate(msg)) {
         if (e.type !== 'turn_end') this.emit(id, chat, e);
         else {
-          // The turn answered every message written before its init. Without one (none seen), it answered one.
+          // The turn answered at most the messages written before its init (see `consumed`). Without an init (none seen), one.
           chat.dropped = chat.turns.splice(0, chat.consumed ?? 1);
           chat.consumed = null;
           chat.rearms = 0;
