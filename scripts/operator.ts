@@ -370,10 +370,34 @@ export class OperatorChats {
     return chat.turns.length > 0 || chat.running || chat.settle !== null;
   }
 
+  /**
+   * A turn just ended. Claude Code starts the turn of a message it still holds about 0.1 s after a result (probe), so the chat
+   * says idle (or the restart stop runs) only after a pause in which no `init` came. Messages still pending when the pause ends
+   * were folded into a turn that already ran (or lost): nothing will answer them, so they are dropped and the chat goes idle;
+   * a turn that does start later says `working` again at its `init`. A restart mark waits for the last turn and drops nothing.
+   */
+  private armSettle(id: string, chat: Chat) {
+    if (chat.settle) clearTimeout(chat.settle);
+    chat.settle = setTimeout(() => {
+      chat.settle = null;
+      // A chat that was stopped, or replaced by a new process, says nothing: its close handler is on the way.
+      if (chat.stopping || this.chats.get(id) !== chat || chat.running) return;
+      if (chat.restartAfter) {
+        if (chat.turns.length === 0) this.stop(id);
+        return;
+      }
+      chat.turns.length = 0;
+      this.emit(id, chat, { type: 'state', state: 'idle' });
+      chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
+    }, this.o.settleMs ?? SETTLE_MS);
+  }
+
   private deliver(cmd: OperatorCommand, chat: Chat) {
     if (chat.idle) clearTimeout(chat.idle);
     chat.idle = null;
     chat.turns.push(cmd.from_client !== false);
+    // A message written in the pause after a turn end starts its pause over: its turn starts about 0.1 s after it is read.
+    if (chat.settle) this.armSettle(cmd.chat_id, chat);
     this.emit(cmd.chat_id, chat, { type: 'state', state: 'working' });
     // The images come first, then the text, as blocks of one user message (design v4, D9). No text block when the text is empty.
     const content = [
@@ -482,21 +506,7 @@ export class OperatorChats {
           // so the server clears them on this event (Staff decision dec_85cf6613db960d63). A wake or a notice that waits does
           // not: it leaves the buttons. A message written during the turn stays on `turns`, so a Client one clears.
           if (chat.turns.includes(true)) this.emit(id, chat, { type: 'replies_clear' });
-          // Nothing left to answer. Claude Code starts the turn of a message it still holds about 0.1 s after a result, so the
-          // chat says idle (or the restart stop runs) only after a pause in which no init came.
-          if (chat.turns.length === 0) {
-            if (chat.settle) clearTimeout(chat.settle);
-            chat.settle = setTimeout(() => {
-              chat.settle = null;
-              // A chat that was stopped, or replaced by a new process, says nothing: its close handler is on the way.
-              if (chat.stopping || this.chats.get(id) !== chat || chat.turns.length > 0 || chat.running) return;
-              if (chat.restartAfter) this.stop(id);
-              else {
-                this.emit(id, chat, { type: 'state', state: 'idle' });
-                chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
-              }
-            }, this.o.settleMs ?? SETTLE_MS);
-          }
+          this.armSettle(id, chat);
         }
       }
     });
