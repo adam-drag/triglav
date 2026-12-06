@@ -310,9 +310,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', ()
         return [];
       }
     });
-  const operatorChats = async (bin: string, idleMs: number) => {
+  const operatorChats = async (bin: string, idleMs: number, settleMs = 100) => {
     const triglav = await fakeTriglav();
-    return { triglav, chats: new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', idleMs, log: () => {} }) };
+    return { triglav, chats: new OperatorChats({ base: triglav.url, key: 'k', bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', idleMs, settleMs, log: () => {} }) };
   };
 
   it('goes idle and starts the idle timer when one turn end answers 2 and 3 folded messages', async () => {
@@ -345,14 +345,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', ()
   it('answers each message with its own turn as before, and clears replies only while a Client message waits', async () => {
     const { triglav, chats } = await operatorChats(fakeStreamTurns(false), 60_000);
     chats.handle({ ...send('a'), from_client: true });
+    await until(() => eventKinds(triglav).includes('state:working'));
+    await new Promise((r) => setTimeout(r, 250)); // a's turn is running (init at about 150 ms, result at 350 ms)
     chats.handle({ ...send('b'), from_client: false });
     await until(() => eventKinds(triglav).includes('state:idle'));
-    // Turn 1 ended with only a notice waiting: no clear. Turn 2 ended with nothing waiting.
+    // a's turn ended with only a notice waiting: no clear. b's turn ended with nothing waiting.
     expect(eventKinds(triglav)).not.toContain('replies_clear');
     chats.handle({ ...send('c'), from_client: false });
+    await new Promise((r) => setTimeout(r, 250));
     chats.handle({ ...send('d'), from_client: true });
     await until(() => eventKinds(triglav).filter((k) => k === 'state:idle').length === 2);
-    expect(eventKinds(triglav).filter((k) => k === 'replies_clear').length).toBeGreaterThan(0);
+    // c's turn ended while a Client message waited.
+    expect(eventKinds(triglav).filter((k) => k === 'replies_clear')).toHaveLength(1);
     chats.stop(CHAT);
     await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
@@ -368,10 +372,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', ()
     expect(kinds.lastIndexOf('state:working')).toBeLessThan(kinds.indexOf('state:stopped'));
   });
 
-  it('goes back to working, and holds the idle timer, when a turn starts with nothing pending (a message counted by an earlier turn end)', async () => {
+  /**
+   * A stand-in for the race: the first message gets `init` and `result` at once; 'ghost' turns then start at the given delays
+   * (ms after that result) and end `turnMs` later, each with no message of its own pending, like a message the runner wrote
+   * after Claude Code took its queue and before the runner read that turn's init.
+   */
+  function fakeGhost(initAfter: number[], turnMs: number) {
     const dir = mkdtempSync(join(tmpdir(), 'fake-ghost-'));
     const bin = join(dir, 'claude');
-    // One message gets init+result at once; 100 ms later a second turn starts and ends 250 ms after that, with no message pending.
     writeFileSync(
       bin,
       `#!${process.execPath}
@@ -379,18 +387,56 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).once('line', () => {
   out({ type: 'system', subtype: 'init', session_id: 's' });
   out({ type: 'result', subtype: 'success', is_error: false });
-  setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), 100);
-  setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), 350);
+  for (const d of ${JSON.stringify(initAfter)}) {
+    setTimeout(() => out({ type: 'system', subtype: 'init', session_id: 's' }), d);
+    setTimeout(() => out({ type: 'result', subtype: 'success', is_error: false }), d + ${turnMs});
+  }
 });
 `,
     );
     chmodSync(bin, 0o755);
-    // idleMs 200 is shorter than the second turn (250 ms): an idle timer left running would stop the process under it.
-    const { triglav, chats } = await operatorChats(bin, 200);
+    return bin;
+  }
+  const states = (triglav: { bodies: string[] }) => eventKinds(triglav).filter((k) => k.startsWith('state:'));
+
+  it('a turn that starts right after a turn end that counted its message keeps the chat working, then idle once', async () => {
+    // The ghost init comes 100 ms after the result, inside the 300 ms settle pause: no idle between the two turns.
+    const { triglav, chats } = await operatorChats(fakeGhost([100], 250), 100, 300);
     chats.handle({ ...send('a'), from_client: true });
-    await until(() => eventKinds(triglav).includes('state:stopped'));
-    const kinds = eventKinds(triglav).filter((k) => k.startsWith('state:'));
-    expect(kinds).toEqual(['state:working', 'state:idle', 'state:working', 'state:idle', 'state:stopped']);
+    await until(() => states(triglav).includes('state:stopped'));
+    expect(states(triglav)).toEqual(['state:working', 'state:working', 'state:idle', 'state:stopped']);
+  });
+
+  it('a ghost turn that starts after the settle pause clears the idle timer and says working again', async () => {
+    // idleMs 200 is shorter than the ghost turn (300 ms): an idle timer left running would stop the process under it.
+    const { triglav, chats } = await operatorChats(fakeGhost([120], 300), 200, 50);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => states(triglav).includes('state:stopped'));
+    expect(states(triglav)).toEqual(['state:working', 'state:idle', 'state:working', 'state:idle', 'state:stopped']);
+  });
+
+  it('a Client message written during a ghost turn is not dropped by that turn end: it clears replies and the chat stays working', async () => {
+    const { triglav, chats } = await operatorChats(fakeGhost([100], 600), 60_000, 300);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => states(triglav).length >= 2); // the ghost turn has started
+    chats.handle({ ...send('c'), from_client: true });
+    await new Promise((r) => setTimeout(r, 900)); // the ghost result is in; the process never answers c (it has no more turns)
+    const kinds = eventKinds(triglav);
+    expect(kinds).toContain('replies_clear');
+    expect(kinds).not.toContain('state:idle'); // c is still waiting for its turn
+    chats.stop(CHAT);
+    await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
+  });
+
+  it('a restart mark that arrives during a ghost turn or the pause after a turn end waits for the turn', async () => {
+    const { triglav, chats } = await operatorChats(fakeGhost([100], 600), 60_000, 300);
+    chats.handle({ ...send('a'), from_client: true });
+    await until(() => states(triglav).length >= 2); // the ghost turn is running, nothing is pending
+    chats.handle({ ...send('b'), from_client: true, restart: true } as any);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(states(triglav)).not.toContain('state:stopped'); // not stopped under the live turn
+    chats.stop(CHAT);
+    await until(() => triglav.posts.some((p) => p.endsWith('/token/revoke')));
   });
 
   it('posts a replies clear at a turn end that a queued message follows, and none for a turn with nothing queued', async () => {

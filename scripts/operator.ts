@@ -29,6 +29,8 @@ const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_TEXT = 16_000;
 /** A process nobody talks to for this long is ended. The conversation is kept, so the next message starts it again where it left off. */
 export const IDLE_MS = 20 * 60_000;
+/** The pause after a turn end that leaves nothing to answer, before the chat says idle: a late turn's init arrives within about 0.1 s (probe). */
+export const SETTLE_MS = 1000;
 
 /** What Triglav sends to start an Architect (src/chat.ts, architectStart). Every field is checked again here. */
 export type ArchitectStart = { key: string; title: string; model: string; effort: string; repos: InitiativeRepo[] };
@@ -215,10 +217,15 @@ type Chat = {
   turns: boolean[];
   /**
    * How many of the oldest `turns` entries the turn now running answers. Claude Code starts every turn with a `system init`
-   * line and folds the messages written before it into that turn, so a result ends all of them (probe, 2.1.335: 3 messages
-   * gave 2 results; a message written mid-turn got its own turn). Zero when no turn is known to run.
+   * line and folds the messages written before it into that turn, so a result ends all of them (probe, 2.1.335 and 2.1.337:
+   * 3 messages gave 2 results; a message written mid-turn got its own turn). Null when no init was seen for the turn that
+   * ends (then one result answers one message); 0 when the turn started with nothing pending (see `init` below).
    */
-  consumed: number;
+  consumed: number | null;
+  /** Between a turn's `system init` and its `result`. */
+  running: boolean;
+  /** The pause after a turn end that emptied `turns`: the next turn of a message the runner read late starts within it. */
+  settle: NodeJS.Timeout | null;
   idle: NodeJS.Timeout | null;
   stopping: boolean;
   stderr: string;
@@ -230,7 +237,7 @@ type Chat = {
 };
 
 /** `home` bounds the repositories an Architect may read; `initiatives` is where their worktrees live (the runner sets both). */
-export type OperatorOptions = { base: string; key: string; bin: string; cwd: string; logs: string; model: string; effort: string; idleMs?: number; log?: (...a: unknown[]) => void; home?: string; initiatives?: string; /** The gh binary for a confirmed mark_pr_ready (a test passes a stub). */ gh?: string };
+export type OperatorOptions = { base: string; key: string; bin: string; cwd: string; logs: string; model: string; effort: string; idleMs?: number; /** How long after the last turn ends the runner waits for a late turn before it says idle (default SETTLE_MS; a test shortens it). */ settleMs?: number; log?: (...a: unknown[]) => void; home?: string; initiatives?: string; /** The gh binary for a confirmed mark_pr_ready (a test passes a stub). */ gh?: string };
 
 export class OperatorChats {
   private chats = new Map<string, Chat>();
@@ -298,7 +305,7 @@ export class OperatorChats {
     if (running && !running.stopping) {
       // The server marks the first message after the Architect's settings changed. Only the runner knows whether a turn is
       // running: an idle process is ended and this message starts a fresh one, a busy one is never cut, it ends after its turn.
-      if (cmd.restart && running.turns.length === 0) this.stop(cmd.chat_id);
+      if (cmd.restart && !this.busy(running)) this.stop(cmd.chat_id);
       else {
         if (cmd.restart) running.restartAfter = true;
         return this.deliver(cmd, running);
@@ -356,6 +363,11 @@ export class OperatorChats {
     const events: OperatorEvent[] = [{ type: 'message', role: 'system', text: `${whoOf(cmd)} did not get your message. ${reason} Send it again.` }];
     if (!this.chats.has(cmd.chat_id) && !this.starting.has(cmd.chat_id)) events.push({ type: 'state', state: 'stopped' });
     void this.post(`/api/runner/chat/${cmd.chat_id}/events`, { events }).catch(() => {});
+  }
+
+  /** A turn is answering, or one may start any moment (a message was written, or a turn just ended and a late one may follow). */
+  private busy(chat: Chat) {
+    return chat.turns.length > 0 || chat.running || chat.settle !== null;
   }
 
   private deliver(cmd: OperatorCommand, chat: Chat) {
@@ -436,7 +448,7 @@ export class OperatorChats {
       return null;
     }
     const child = spawn(this.o.bin, args, { cwd, env: staffStartEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
-    const chat: Chat = { child, turns: [], consumed: 0, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
+    const chat: Chat = { child, turns: [], consumed: null, running: false, settle: null, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
     this.chats.set(id, chat);
     child.stderr.on('data', (d) => (chat.stderr = (chat.stderr + d).slice(-2000)));
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -447,31 +459,42 @@ export class OperatorChats {
         return;
       }
       if ((msg as any)?.type === 'system' && (msg as any).subtype === 'init') {
+        if (chat.settle) clearTimeout(chat.settle);
+        chat.settle = null;
+        if (chat.idle) clearTimeout(chat.idle);
+        chat.idle = null;
+        chat.running = true;
+        // Claude Code folds every message written before this line into the turn it starts.
         chat.consumed = chat.turns.length;
-        // A turn starts with nothing pending: it answers a message that was written after Claude Code took its queue and
-        // before this line was read, which an earlier turn end already counted. The chat is working until this turn's result.
-        if (chat.consumed === 0) {
-          if (chat.idle) clearTimeout(chat.idle);
-          chat.idle = null;
-          this.emit(id, chat, { type: 'state', state: 'working' });
-        }
+        // A turn that starts with nothing pending answers a message the runner wrote after Claude Code took its queue and
+        // before it read this line, which an earlier turn end already counted. Its result removes nothing; the chat is working.
+        if (chat.consumed === 0) this.emit(id, chat, { type: 'state', state: 'working' });
       }
       for (const e of translate(msg)) {
         if (e.type !== 'turn_end') this.emit(id, chat, e);
         else {
           // The turn answered every message written before its init. Without one (none seen), it answered one.
-          chat.turns.splice(0, chat.consumed || 1);
-          chat.consumed = 0;
+          chat.turns.splice(0, chat.consumed ?? 1);
+          chat.consumed = null;
+          chat.running = false;
           if (e.error) this.emit(id, chat, { type: 'message', role: 'system', text: `The reply failed: ${e.error}` });
           // A turn ends while a queued Client message still waits: a set of replies this turn offered may belong to that message,
           // so the server clears them on this event (Staff decision dec_85cf6613db960d63). A wake or a notice that waits does
-          // not: it leaves the buttons. Stream-json can fold several queued messages into one turn end, so a Client message
-          // anywhere in the queue clears: erring toward clearing is intended.
+          // not: it leaves the buttons. A message written during the turn stays on `turns`, so a Client one clears.
           if (chat.turns.includes(true)) this.emit(id, chat, { type: 'replies_clear' });
-          if (chat.turns.length === 0 && chat.restartAfter) this.stop(id);
-          else if (chat.turns.length === 0) {
-            this.emit(id, chat, { type: 'state', state: 'idle' });
-            chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
+          // Nothing left to answer. Claude Code starts the turn of a message it still holds about 0.1 s after a result, so the
+          // chat says idle (or the restart stop runs) only after a pause in which no init came.
+          if (chat.turns.length === 0) {
+            if (chat.settle) clearTimeout(chat.settle);
+            chat.settle = setTimeout(() => {
+              chat.settle = null;
+              if (chat.turns.length > 0 || chat.running) return;
+              if (chat.restartAfter) this.stop(id);
+              else {
+                this.emit(id, chat, { type: 'state', state: 'idle' });
+                chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
+              }
+            }, this.o.settleMs ?? SETTLE_MS);
           }
         }
       }
@@ -487,6 +510,7 @@ export class OperatorChats {
       config.remove();
       revoke();
       if (chat.idle) clearTimeout(chat.idle);
+      if (chat.settle) clearTimeout(chat.settle);
       const replaced = this.chats.has(id) && this.chats.get(id) !== chat;
       if (!replaced) this.chats.delete(id);
       if (!chat.stopping && !startError && code !== 0) this.emit(id, chat, { type: 'message', role: 'system', text: `${who} stopped (exit ${code}). ${chat.stderr.trim().split('\n').slice(-3).join(' ')}`.trim() });
