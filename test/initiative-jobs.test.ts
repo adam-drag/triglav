@@ -9,7 +9,7 @@ import { ADDENDUM_MAX_CHARS, addendumCardText, applyAddendum, changeRoomMin, CON
 import { postAs } from '../src/architect-answers.ts';
 import { generalThreadId } from '../src/jobs.ts';
 import { RetryableAction } from '../src/lib.ts';
-import { acknowledgeCard, cardJobs, cardStatesOf, dismissCardChange, markGate, previewStart, queueGateChecks, recordGateOutput, staffDesign, startCard, startMilestone, GATE_CHECK_MS } from '../src/initiative-jobs.ts';
+import { answerOpenBlock, acknowledgeCard, cardJobs, cardStatesOf, dismissCardChange, markGate, previewStart, queueGateChecks, recordGateOutput, staffDesign, startCard, startMilestone, GATE_CHECK_MS } from '../src/initiative-jobs.ts';
 import { reassignStaffIn, registerJob, reopenForDelivery, setControl } from '../src/jobs.ts';
 import { markDone } from '../src/delivery.ts';
 import { linkReport, unlinkReport } from '../src/initiative-reports.ts';
@@ -32,6 +32,9 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { decideAction, expireStaleCards, finishHostAction, runAutoAction, runAutoStart } from '../src/operator-actions.ts';
 import { initiativeInbox } from '../src/initiative-inbox.ts';
 import { initiativeSummaries } from '../src/initiative-summary.ts';
+import { readdirSync, readFileSync } from 'node:fs';
+import { buildServer } from '../src/server.ts';
+import { loginCookie, testServerKeys } from './helpers.ts';
 
 // Start, the merged check and manual marks against a real MySQL (ORCH_TEST_DATABASE_URL). Skipped otherwise.
 
@@ -2802,6 +2805,204 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const now = env.clock.now();
       await exec(env.ctx.pool, `INSERT INTO jobs (id, parent_job_id, linear_issue_id, linear_identifier, linear_url, title, repo_path, base_branch, status, linear_snapshot, linear_fetched_at, created_at, updated_at, staff_agent_id) VALUES (?, NULL, ?, ?, '', 'Plain', '/home/u/app', 'main', 'in_progress', '{}', ?, ?, ?, ?)`, [plain, plain, plain, now, now, now, s.id]);
       await expect(staffDesign(env.ctx, s.id, plain, {})).rejects.toThrow(/not started from an initiative card/);
+    });
+  });
+
+  describe('answering an open decision', () => {
+    const OPEN_BLOCKS = [
+      { kind: 'open', id: 'O-pick', title: 'Pick one', body: 'Which?', options: 'A or B.', rec: 'Take B.', choices: ['Take A', '<img src=x onerror=alert(1)>', 'Take C'] },
+      { kind: 'open', id: 'O-bare', title: 'No choices', body: 'Which?' },
+      card('g', [{ kind: 'decision', ref: 'O-pick' }]),
+    ];
+    const chatOf = async (key: string) => String((await queryOne(env.ctx.pool, 'SELECT chat_id FROM initiatives WHERE `key` = ?', [key]))!.chat_id);
+    const sendsOf = async (chatId: string) => (await query(env.ctx.pool, `SELECT text FROM chat_commands WHERE chat_id = ? AND kind = 'send' ORDER BY id`, [chatId])).map((r: any) => String(r.text));
+    const versions = async (key: string) => Number((await queryOne(env.ctx.pool, 'SELECT COUNT(*) AS n FROM initiative_versions v JOIN initiatives i ON i.id = v.initiative_id WHERE i.`key` = ?', [key]))!.n);
+    const blockOf = async (key: string, id: string) => {
+      const i = await initiativeByKey(env.ctx.pool, key);
+      return (await versionOf(env.ctx.pool, i.id, i.current_version)).doc.blocks.find((b) => b.id === id) as any;
+    };
+    const today = () => env.clock.now().toISOString().slice(0, 10);
+
+    it('writes one client_edit version that closes the block with the choice, the date and a status line, and makes the gated card Ready', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const before = await initiativeByKey(env.ctx.pool, key);
+      expect((await cardJobs(env.ctx, key)).cards.find((c) => c.key === 'g')!.state).toBe('locked');
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: before.current_version, answer: { choice: 2 } });
+      expect(out).toMatchObject({ version: before.current_version + 1, block: 'O-pick', status_written: true });
+      const closed = `By the Client on ${today()}: <img src=x onerror=alert(1)>`;
+      expect(out.closed).toBe(closed);
+      expect((await blockOf(key, 'O-pick')).closed).toBe(closed);
+      // The choices, the recommendation and the other blocks are untouched.
+      expect((await blockOf(key, 'O-pick')).choices).toHaveLength(3);
+      expect((await blockOf(key, 'O-bare')).closed).toBeUndefined();
+      const row = await queryOne(env.ctx.pool, 'SELECT trigger_kind, trigger_ref, created_by, changed FROM initiative_versions WHERE initiative_id = ? AND version = ?', [before.id, out.version]);
+      expect(row).toMatchObject({ trigger_kind: 'client_edit', created_by: 'client' });
+      expect(parseJson<string[]>(row!.changed).sort()).toEqual(['O-pick', 'T-status']);
+      expect(String((await blockOf(key, 'T-status')).body)).toContain(`Open decision O-pick answered by the Client: ${closed}`);
+      expect((await cardJobs(env.ctx, key)).cards.find((c) => c.key === 'g')!.state).toBe('ready');
+      // No gate row or evidence: the design is the record.
+      expect(Number((await queryOne(env.ctx.pool, 'SELECT COUNT(*) AS n FROM initiative_gates WHERE initiative_id = ?', [before.id]))!.n)).toBe(0);
+    });
+
+    it('accepts the recommendation, and clips a long one so the closed text stays within 1000 characters', async () => {
+      const key = await room(undefined, [{ ...OPEN_BLOCKS[0], rec: 'R'.repeat(3000) }, OPEN_BLOCKS[1]!]);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
+      expect(out.closed.length).toBeLessThanOrEqual(1000);
+      expect(out.closed.startsWith(`By the Client on ${today()}: RRR`)).toBe(true);
+      expect(out.closed.endsWith('…')).toBe(true);
+      // The recommendation itself stays whole on the block.
+      expect((await blockOf(key, 'O-pick')).rec).toHaveLength(3000);
+      const short = await answerOpenBlock(env.ctx, key, 'O-bare', { version: v + 1, answer: { rec: true } }).catch((e) => e);
+      expect(String(short.message)).toMatch(/no recommendation/);
+    });
+
+    it('builds a short recommendation answer in full', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
+      expect(out.closed).toBe(`By the Client on ${today()}: Take B.`);
+    });
+
+    it('takes typed words, trimmed, up to 800 characters, and still fits closed at the maximum', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      await expect(answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: '   ' } })).rejects.toThrow(/Write your answer/);
+      await expect(answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: 'x'.repeat(801) } })).rejects.toThrow(/longer than 800/);
+      await expect(answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: 'Use the key sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' } })).rejects.toThrow();
+      expect(await versions(key)).toBe(v);
+      const max = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: `  ${'w'.repeat(800)}  ` } });
+      expect(max.closed).toBe(`By the Client on ${today()}: ${'w'.repeat(800)}`);
+      expect(max.closed.length).toBeLessThanOrEqual(1000);
+      const small = await answerOpenBlock(env.ctx, key, 'O-bare', { version: v + 1, answer: { text: ' Neither. ' } });
+      expect(small.closed).toBe(`By the Client on ${today()}: Neither.`);
+    });
+
+    it('collapses a line break in an accepted recommendation, so the status line stays one line', async () => {
+      const key = await room(undefined, [{ ...OPEN_BLOCKS[0], rec: 'Take A.\n\nThen B.' }, OPEN_BLOCKS[1]!]);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { rec: true } });
+      expect(out.closed).toBe(`By the Client on ${today()}: Take A. Then B.`);
+      const status = String((await blockOf(key, 'T-status')).body);
+      expect(status).toContain(`Open decision O-pick answered by the Client: ${out.closed}`);
+    });
+
+    it('collapses a line break in a typed answer to one space', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { text: 'Take A\r\n\n  then B\u2028and C' } });
+      expect(out.closed).toBe(`By the Client on ${today()}: Take A then B and C`);
+    });
+
+    it('writes no version when the design moved on, the block is missing or closed, the choice or recommendation does not exist, or the initiative is archived', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const refuse = async (id: string, version: number, answer: any, message: RegExp) => {
+        await expect(answerOpenBlock(env.ctx, key, id, { version, answer })).rejects.toThrow(message);
+        expect(await versions(key)).toBe(v);
+      };
+      await refuse('O-pick', v - 1, { choice: 1 }, /The design changed since this page loaded\. Reload to see the current version\./);
+      await refuse('O-pick', v + 1, { choice: 1 }, /design changed/);
+      await refuse('O-nope', v, { choice: 1 }, /not found|Not found|Open decision O-nope/);
+      await refuse('D1', v, { choice: 1 }, /Open decision D1/);
+      await refuse('O-pick', v, { choice: 4 }, /has no choice 4/);
+      await refuse('O-pick', v, { choice: 0 }, /has no choice 0/);
+      await refuse('O-bare', v, { choice: 1 }, /has no choice 1/);
+      await refuse('O-bare', v, { rec: true }, /no recommendation/);
+      await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { choice: 1 } });
+      await expect(answerOpenBlock(env.ctx, key, 'O-pick', { version: v + 1, answer: { choice: 1 } })).rejects.toThrow(/already closed/);
+      await exec(env.ctx.pool, "UPDATE initiatives SET status = 'archived' WHERE `key` = ?", [key]);
+      await expect(answerOpenBlock(env.ctx, key, 'O-bare', { version: v + 1, answer: { text: 'Late' } })).rejects.toThrow(/is archived/);
+      expect(await versions(key)).toBe(v + 1);
+    });
+
+    it('refuses the second of two answers sent for the same version, as two tabs would', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { choice: 1 } });
+      await expect(answerOpenBlock(env.ctx, key, 'O-bare', { version: v, answer: { text: 'Other tab' } })).rejects.toThrow(/design changed/);
+      expect((await blockOf(key, 'O-bare')).closed).toBeUndefined();
+    });
+
+    it('skips the status line when it does not fit, still closes the block and says so', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const i = await initiativeByKey(env.ctx.pool, key);
+      const v = await versionOf(env.ctx.pool, i.id, i.current_version);
+      const doc = structuredClone(v.doc);
+      doc.blocks.push({ kind: 'text', id: 'T-status', title: 'Status', body: 'y'.repeat(19_990) });
+      await exec(env.ctx.pool, 'UPDATE initiative_versions SET doc = ? WHERE initiative_id = ? AND version = ?', [JSON.stringify(doc), i.id, i.current_version]);
+      const out = await answerOpenBlock(env.ctx, key, 'O-pick', { version: i.current_version, answer: { choice: 1 } });
+      expect(out.status_written).toBe(false);
+      expect(String((await blockOf(key, 'T-status')).body)).toHaveLength(19_990);
+      expect((await blockOf(key, 'O-pick')).closed).toContain('By the Client on');
+      const row = await queryOne(env.ctx.pool, 'SELECT summary FROM initiative_versions WHERE initiative_id = ? AND version = ?', [i.id, out.version]);
+      expect(String(row!.summary)).toContain('Open decision O-pick answered by the Client');
+      expect(Number((await queryOne(env.ctx.pool, 'SELECT COUNT(*) AS n FROM initiative_gates WHERE initiative_id = ?', [i.id]))!.n)).toBe(0);
+    });
+
+    it('makes a pending Architect revision stale', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const i = await initiativeByKey(env.ctx.pool, key);
+      const s = await tx(env.ctx, (conn) => storeRevision(conn, env.ctx, i.id, [{ op: 'update', id: 'O-bare', set: { holds: 'Waiting.' } }], 'Adds a note.'));
+      await answerOpenBlock(env.ctx, key, 'O-pick', { version: i.current_version, answer: { choice: 1 } });
+      await expect(applyRevision(env.ctx, s.id)).rejects.toThrow();
+    });
+
+    it('tells the Architect once per batch, naming the block and the answer as quoted data', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const chat = await chatOf(key);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const first = await answerOpenBlock(env.ctx, key, 'O-pick', { version: v, answer: { choice: 1 } });
+      const sent = await sendsOf(chat);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('[Triglav] The Client answered open decisions');
+      expect(sent[0]).toContain('O-pick');
+      expect(sent[0]).toContain(JSON.stringify(first.closed));
+      expect(sent[0]).toContain('data');
+      // A second answer inside the interval waits in the batch: no second turn per click.
+      await answerOpenBlock(env.ctx, key, 'O-bare', { version: first.version, answer: { text: 'Neither "one"' } });
+      expect(await sendsOf(chat)).toHaveLength(1);
+      const pending = String((await queryOne(env.ctx.pool, 'SELECT architect_wake_pending FROM initiatives WHERE `key` = ?', [key]))!.architect_wake_pending);
+      expect(pending).toContain('O-bare');
+      env.clock.advance(ARCHITECT_WAKE_MS / 1000 + 1);
+      await flushArchitectWakes(env.ctx);
+      const after = await sendsOf(chat);
+      expect(after).toHaveLength(2);
+      expect(after[1]).toContain('O-bare');
+      expect(after[1]).toContain(JSON.stringify(`By the Client on ${today()}: Neither "one"`));
+    });
+
+    it('needs the Client session, and checks the body strictly', async () => {
+      const key = await room(undefined, OPEN_BLOCKS);
+      const v = (await initiativeByKey(env.ctx.pool, key)).current_version;
+      const app = buildServer(env.ctx, { ...(await testServerKeys()), webDir: '/nonexistent' });
+      const url = `/api/initiatives/${key}/open/O-pick/answer`;
+      expect((await app.inject({ method: 'POST', url, payload: { version: v, answer: { choice: 1 } } })).statusCode).toBe(401);
+      expect((await app.inject({ method: 'POST', url, headers: { authorization: 'Bearer nope' }, payload: { version: v, answer: { choice: 1 } } })).statusCode).toBe(401);
+      expect(await versions(key)).toBe(v);
+      const cookie = await loginCookie(app);
+      const headers = { cookie };
+      const bad = [{ version: v }, { version: v, answer: { choice: 1, text: 'x' } }, { version: v, answer: { choice: 1 }, extra: 1 }, { version: v, answer: { rec: false } }, { version: 0, answer: { choice: 1 } }];
+      for (const payload of bad) expect((await app.inject({ method: 'POST', url, headers, payload })).statusCode).toBe(400);
+      expect(await versions(key)).toBe(v);
+      const ok = await app.inject({ method: 'POST', url, headers, payload: { version: v, answer: { choice: 3 } } });
+      expect(ok.statusCode).toBe(200);
+      expect(ok.json()).toMatchObject({ version: v + 1, block: 'O-pick', status_written: true });
+      const stale = await app.inject({ method: 'POST', url: `/api/initiatives/${key}/open/O-bare/answer`, headers, payload: { version: v, answer: { text: 'x' } } });
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().message).toBe('The design changed since this page loaded. Reload to see the current version.');
+    });
+
+    it('is made by no agent tool: only the Client route calls answerOpenBlock', () => {
+      const users = readdirSync(new URL('../src/', import.meta.url))
+        .filter((f) => f.endsWith('.ts'))
+        .filter((f) => readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8').includes('answerOpenBlock'))
+        .sort();
+      expect(users).toEqual(['initiative-jobs.ts', 'server.ts']);
+      const server = readFileSync(new URL('../src/server.ts', import.meta.url), 'utf8');
+      const calls = server.split('\n').filter((l) => l.includes('answerOpenBlock(')).length;
+      expect(calls).toBe(1);
+      expect(server.indexOf('answerOpenBlock(')).toBeGreaterThan(server.indexOf("app.post('/api/initiatives/:key/open/:id/answer'"));
     });
   });
 

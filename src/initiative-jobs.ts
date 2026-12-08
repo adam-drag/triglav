@@ -3,7 +3,7 @@ import { exec, parseJson, query, queryOne, type Conn, type Row } from './db.ts';
 import { applyOps, blockDiff, DesignError, MAX_BODY, stable, type Doc, type Block, type Gate } from './design.ts';
 import { checkpointHash, evaluateCards, gateKeyOf, gateLabel, type CardStart, type Facts, type GateRow } from './card-state.ts';
 import { buildCardPrompt, type MergedDependency } from './card-prompt.ts';
-import { queueMergedPrRead } from './architect-wake.ts';
+import { queueMergedPrRead, wakeForOpenAnswer } from './architect-wake.ts';
 import { DeployedOutputSchema, parseGateOutput, parseJsonOrNull, parsePrUrl, provesDeployed, provesMerged, type GateOutput } from './gate-check.ts';
 import { cardOfJob } from './card-links.ts';
 import { overlapOf } from './card-overlap.ts';
@@ -13,8 +13,8 @@ import { assertNoSecrets, conflict, forbidden, invalid, newId, notFound } from '
 
 /**
  * Initiative jobs and gates (docs/plans/initiative-room.md, phase 2): the one gate evaluator's facts, Start from a job
- * card, manual marks, milestone starts and the runner's merged check. The design itself is changed here only by a new
- * version whose trigger is a check (`event`) or the Client's mark or milestone start (`client_edit`); a Confirm card is
+ * card, manual marks, milestone starts, the Client's answer to an open decision (`answerOpenBlock`) and the runner's merged check. The design itself is changed here only by a new
+ * version whose trigger is a check (`event`) or the Client's mark, milestone start or open answer (`client_edit`); a Confirm card is
  * never involved. A check changes only the T-status text; the PR and the merge are kept in the gate's evidence.
  */
 
@@ -462,10 +462,10 @@ async function writeGateVersion(
   conn: Conn,
   ctx: Ctx,
   i: Initiative,
-  o: { trigger: 'event' | 'client_edit'; triggerRef: string; createdBy: string; line: string },
+  o: { trigger: 'event' | 'client_edit'; triggerRef: string; createdBy: string; line: string; extraOps?: Record<string, unknown>[] },
 ): Promise<{ version: number; statusWritten: boolean }> {
   const base = await versionOf(conn, i.id, i.current_version);
-  const ops: Record<string, unknown>[] = [];
+  const ops: Record<string, unknown>[] = [...(o.extraOps ?? [])];
   const status = base.doc.blocks.find((b) => b.id === 'T-status');
   const previous = status && status.kind === 'text' && status.body ? String(status.body).split('\n') : [];
   const body = [o.line, ...previous].join('\n');
@@ -560,6 +560,81 @@ export async function markGate(ctx: Ctx, key: string, cardKey: string, gateKey: 
     });
     if (!statusWritten) await noteSkippedStatus(conn, rowId);
     return { version, gate: gateKey };
+  });
+}
+
+/** What the Client answers an open decision with: a choice by its number (from 1), the recommendation, or their own words. */
+export type OpenAnswer = { choice: number } | { rec: true } | { text: string };
+export const MAX_ANSWER_TEXT = 800;
+const MAX_CLOSED = 1000;
+
+/** Cuts text to max characters without leaving half of a surrogate pair, and marks the cut with an ellipsis. */
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  let cut = text.slice(0, max - 1);
+  if (/[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+  return `${cut.trimEnd()}\u2026`;
+}
+
+/** Each line trimmed and the lines joined by one space; a linear pass, since a regex that eats spaces around a break backtracks on a long run of them. */
+function oneLine(text: string): string {
+  return text
+    .split(/[\r\n\u2028\u2029]+/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+/**
+ * The Client answers one open decision with a click (D9 of initiative triglav-improvements-d78adc). The write is a new
+ * design version (trigger client_edit) that sets `closed` on the block, plus a status line when it fits; no Confirm card.
+ * The closed text is built here from the stored block and the date, so the browser only picks a choice by its number.
+ * Refused, with nothing written, when the initiative is not active, the design moved on since the room loaded it, the
+ * block is missing or already closed, or the choice or recommendation does not exist. The Architect is told afterwards.
+ */
+export async function answerOpenBlock(ctx: Ctx, key: string, blockId: string, input: { version: number; answer: OpenAnswer }) {
+  const answer = input.answer;
+  let typed: string | null = null;
+  if ('text' in answer) {
+    // A line break would break the one-line closed text and the status line: collapse any whitespace run that has one.
+    typed = oneLine(answer.text);
+    if (!typed) throw invalid('Write your answer first.');
+    if (typed.length > MAX_ANSWER_TEXT) throw invalid(`The answer is longer than ${MAX_ANSWER_TEXT} characters.`);
+    assertNoSecrets(typed);
+  }
+  return tx(ctx, async (conn) => {
+    const i = await lockInitiative(conn, key);
+    if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}.`);
+    // Read again under the lock: the version the room showed must still be the current one.
+    if (input.version !== i.current_version) throw conflict('The design changed since this page loaded. Reload to see the current version.');
+    const v = await versionOf(conn, i.id, i.current_version);
+    const block = v.doc.blocks.find((b): b is Extract<Block, { kind: 'open' }> => b.kind === 'open' && b.id === blockId);
+    if (!block) throw notFound(`Open decision ${blockId}`);
+    if (block.closed) throw conflict(`Open decision ${blockId} is already closed.`);
+    const date = ctx.clock.now().toISOString().slice(0, 10);
+    let closed: string;
+    if ('choice' in answer) {
+      const picked = block.choices?.[answer.choice - 1];
+      if (!Number.isInteger(answer.choice) || picked === undefined) throw invalid(`Open decision ${blockId} has no choice ${answer.choice}.`);
+      closed = `By the Client on ${date}: ${picked}`;
+    } else if ('rec' in answer) {
+      const rec = block.rec?.trim();
+      if (!rec) throw invalid(`Open decision ${blockId} has no recommendation to accept.`);
+      closed = `By the Client on ${date}: ${rec}`;
+    } else {
+      closed = `By the Client on ${date}: ${typed}`;
+    }
+    // The recommendation and a choice may hold line breaks too; the closed text and the status line are one line.
+    closed = clip(oneLine(closed), MAX_CLOSED);
+    const { version, statusWritten } = await writeGateVersion(conn, ctx, i, {
+      trigger: 'client_edit',
+      triggerRef: `open:${blockId}`,
+      createdBy: 'client',
+      line: `Open decision ${blockId} answered by the Client: ${closed}`,
+      extraOps: [{ op: 'update', id: blockId, set: { closed } }],
+    });
+    await wakeForOpenAnswer(conn, ctx, i.id, blockId, closed);
+    return { version, block: blockId, closed, status_written: statusWritten };
   });
 }
 
