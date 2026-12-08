@@ -36,7 +36,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { cancelInitiative, cancelPreview, restoreInitiative } from '../src/initiative-cancel.ts';
 import { listInitiatives } from '../src/initiatives.ts';
 import { placeAction } from '../src/operator-actions.ts';
-import { sendChatMessage } from '../src/chat.ts';
+import { notifyOperator, sendChatMessage } from '../src/chat.ts';
 import { buildServer } from '../src/server.ts';
 import { asClient, loginCookie, testServerKeys } from './helpers.ts';
 
@@ -3716,6 +3716,23 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       await expect(cancelInitiative(env.ctx, key, 'x'.repeat(501))).rejects.toThrow(/longer than/);
       await cancelInitiative(env.ctx, key);
       await expect(cancelInitiative(env.ctx, key)).rejects.toThrow(/cannot be cancelled/);
+    });
+
+    it('fails a running action and drops its host command, so its result never restarts the stopped Architect, and takes no new card', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      const id = newId('act');
+      await exec(env.ctx.pool, `INSERT INTO chat_actions (id, chat_id, kind, args, summary, reason, state, auto, created_at) VALUES (?, ?, 'mark_pr_ready', '{}', 'Ready.', NULL, 'running', 1, ?)`, [id, chat, env.clock.now()]);
+      await exec(env.ctx.pool, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', '{}', ?)`, [chat, env.clock.now()]);
+      await cancelInitiative(env.ctx, key);
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chat_actions WHERE id = ?', [id])).toMatchObject({ state: 'failed' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host' AND taken_at IS NULL`, [chat])).toBeFalsy();
+      const sends = Number((await queryOne(env.ctx.pool, `SELECT COUNT(*) AS n FROM chat_commands WHERE chat_id = ? AND kind = 'send' AND taken_at IS NULL`, [chat]))!.n);
+      await finishHostAction(env.ctx, id, true, 'Done.');
+      await notifyOperator(env.ctx, chat, 'x', '[Triglav] x');
+      expect(Number((await queryOne(env.ctx.pool, `SELECT COUNT(*) AS n FROM chat_commands WHERE chat_id = ? AND kind = 'send' AND taken_at IS NULL`, [chat]))!.n)).toBe(sends);
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chats WHERE id = ?', [chat])).toMatchObject({ state: 'stopped' });
+      await expect(tx(env.ctx, (conn) => placeAction(conn, env.ctx, chat, 'mark_pr_ready', {}, 'Ready.', undefined))).rejects.toThrow(/cancelled/);
     });
 
     it('does not queue a wake for an answered open decision once the project is cancelled', async () => {

@@ -58,13 +58,17 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
  * `toOperator` starts with [Triglav], so the Operator can tell it from the Client's own words.
  */
 export async function notifyOperator(ctx: Ctx, chatId: string, visible: string, toOperator: string) {
-  const { message, cleared } = await tx(ctx, async (conn) => {
+  const { message, cleared, cancelled } = await tx(ctx, async (conn) => {
     const m = await addMessage(conn, ctx, chatId, 'system', visible);
+    // A cancelled project's Architect stays stopped: the Client still sees the news, but nothing is sent to it.
+    const cancelled = await queryOne(conn, `SELECT i.id FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? AND i.status <> 'active'`, [chatId]);
+    if (cancelled) return { message: m, cleared: false, cancelled: true };
     const cleared = await queueSend(conn, ctx, chatId, toOperator);
     await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
-    return { message: m, cleared };
+    return { message: m, cleared, cancelled: false };
   });
   publish(chatId, { type: 'message', message });
+  if (cancelled) return;
   if (cleared) publishReplies(chatId, null);
   publish(chatId, { type: 'state', state: 'working' });
 }

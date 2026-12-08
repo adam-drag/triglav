@@ -81,6 +81,12 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
         expired.push(String(a.id));
       }
     }
+    if (i.chat_id) {
+      // A card the Client already confirmed, or an auto-mode action, that has not reported back is failed here, so its result
+      // never wakes the stopped Architect (finishHostAction acts only on a running card). A host command not yet taken is dropped.
+      await exec(conn, `UPDATE chat_actions SET state = 'failed', result = 'The project was cancelled before this finished.' WHERE chat_id = ? AND state = 'running'`, [i.chat_id]);
+      await exec(conn, `UPDATE chat_commands SET taken_at = ? WHERE chat_id = ? AND kind = 'host' AND taken_at IS NULL`, [now, i.chat_id]);
+    }
     // A revision that has no card left to answer it.
     await exec(conn, `UPDATE initiative_revisions SET state = 'expired', decided_at = ? WHERE initiative_id = ? AND state = 'pending'`, [now, i.id]);
 
@@ -112,8 +118,10 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
  * refuses a dismissed request.
  */
 async function cancelStart(conn: Conn, ctx: Ctx, requestId: string) {
-  const r = await queryOne(conn, 'SELECT id, status, launch_id, dismissed_at FROM job_requests WHERE id = ? FOR UPDATE', [requestId]);
+  const r = await queryOne(conn, 'SELECT id, status, job_id, launch_id, dismissed_at FROM job_requests WHERE id = ? FOR UPDATE', [requestId]);
   if (!r || r.dismissed_at) return;
+  // A job registered after the snapshot above is cancelled with its subjobs, as any open job of the project.
+  if (r.job_id) return cancelJobTreeIn(conn, ctx, String(r.job_id), 'client', 'Project cancelled');
   const now = ctx.clock.now();
   const l = r.launch_id ? await queryOne(conn, 'SELECT picked_at, finished_at FROM launches WHERE id = ? FOR UPDATE', [r.launch_id]) : null;
   if (r.status === 'queued' && l && !l.picked_at && !l.finished_at) {

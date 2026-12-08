@@ -282,6 +282,9 @@ export async function proposeAction(ctx: Ctx, chatId: string, kind: string, rawA
  * `summary` written from the database. Call announceAction after the commit.
  */
 export async function placeAction(conn: Conn, ctx: Ctx, chatId: string, kind: string, args: unknown, summary: string, reason: string | undefined) {
+  // A cancelled project's Architect gets no new Confirm card (an Architect turn still running at the cancel may try).
+  const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ?`, [chatId]);
+  if (ini && ini.status !== 'active') throw conflict('This project is cancelled, so it takes no new request.');
   const open = await queryOne(conn, `SELECT COUNT(*) AS n FROM chat_actions WHERE chat_id = ? AND state = 'pending'`, [chatId]);
   if (Number(open?.n) >= MAX_PENDING) throw conflict(`${MAX_PENDING} requests already wait for the Client. Ask them to answer those first.`);
   const id = newId('act');

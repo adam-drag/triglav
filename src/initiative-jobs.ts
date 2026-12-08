@@ -428,14 +428,28 @@ export async function startOfJobCard(conn: Conn, initiativeId: string, cardKey: 
  * after the failure. The retry is the same start, but the gates are read again, as a Start reads them. The initiative row
  * is locked for the read, so a cancel of the project cannot slip in between the check and the retry.
  */
-export async function assertRetryStillReady(conn: Conn, requestId: string) {
+/** The first request of a retry chain and the card start it belongs to, if any. */
+async function rootStartOf(conn: Conn, requestId: string) {
   let root = requestId;
   for (let hops = 0; hops < 50; hops++) {
     const r = await queryOne(conn, 'SELECT retry_of FROM job_requests WHERE id = ?', [root]);
     if (!r?.retry_of) break;
     root = String(r.retry_of);
   }
-  const start = await queryOne(conn, 'SELECT initiative_id, card_key FROM initiative_card_starts WHERE request_id = ?', [root]);
+  return queryOne(conn, 'SELECT initiative_id, card_key FROM initiative_card_starts WHERE request_id = ?', [root]);
+}
+
+/**
+ * Locks the initiative of a card start before the caller locks the request row: a Start and a cancel lock the initiative
+ * first and the requests after it, so a retry takes them in the same order and cannot deadlock with a cancel.
+ */
+export async function lockInitiativeOfStart(conn: Conn, requestId: string) {
+  const start = await rootStartOf(conn, requestId);
+  if (start) await queryOne(conn, 'SELECT id FROM initiatives WHERE id = ? FOR UPDATE', [start.initiative_id]);
+}
+
+export async function assertRetryStillReady(conn: Conn, requestId: string) {
+  const start = await rootStartOf(conn, requestId);
   if (!start) return;
   // The row is locked, as a Start and a cancel lock it, so a cancel that commits first is seen and one that comes later waits.
   const initiative = await queryOne(conn, 'SELECT `key` FROM initiatives WHERE id = ? FOR UPDATE', [start.initiative_id]);
