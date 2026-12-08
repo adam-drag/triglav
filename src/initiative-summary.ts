@@ -9,10 +9,10 @@ export const CARD_STATES = ['delivered', 'running', 'your_step', 'ready', 'locke
 /**
  * Each initiative with its progress, for Home and the Initiatives page: the cards of the current version per state (the
  * Plan tab's evaluator, so it reads the database only), the first wave that still has a card to deliver, the implementation
- * jobs running, and when the Architect last wrote. Active initiatives come first, then the newest change.
+ * jobs running, and when the Architect last wrote. Active initiatives come first, then the newest change. A cancelled project (archived) is left out unless includeCancelled is set.
  */
-export async function initiativeSummaries(ctx: Ctx) {
-  const keys = await query(ctx.pool, "SELECT `key` FROM initiatives ORDER BY status = 'active' DESC, updated_at DESC");
+export async function initiativeSummaries(ctx: Ctx, includeCancelled = false) {
+  const keys = await query(ctx.pool, `SELECT \`key\` FROM initiatives${includeCancelled ? '' : " WHERE status <> 'archived'"} ORDER BY status = 'active' DESC, updated_at DESC`);
   const out = [];
   for (const { key } of keys) {
     const i = await initiativeByKey(ctx.pool, String(key));
@@ -29,6 +29,7 @@ export async function initiativeSummaries(ctx: Ctx) {
       key: i.key,
       title: i.title,
       status: i.status,
+      cancel_reason: ((i as Record<string, unknown>).cancel_reason as string | null) ?? null,
       version: i.current_version,
       repos: i.repos.map((r) => r.slug),
       updated_at: i.updated_at,

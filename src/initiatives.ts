@@ -184,12 +184,23 @@ export async function initiativeById(conn: Conn, id: string): Promise<Initiative
   return row(r);
 }
 
-export async function listInitiatives(ctx: Ctx) {
+/**
+ * The projects, newest change first. A cancelled project (status archived) is left out unless includeCancelled is set; the
+ * count of cancelled projects is returned either way, so the Initiatives page can label its toggle.
+ */
+export async function listInitiatives(ctx: Ctx, includeCancelled = false) {
   const rows = await query(
     ctx.pool,
-    "SELECT i.id, i.`key`, i.title, i.status, i.current_version, i.repos, i.updated_at, v.created_at AS version_at, (SELECT COUNT(*) FROM initiative_revisions r WHERE r.initiative_id = i.id AND r.state = 'pending') AS pending_revisions FROM initiatives i JOIN initiative_versions v ON v.initiative_id = i.id AND v.version = i.current_version ORDER BY i.updated_at DESC",
+    `SELECT i.id, i.\`key\`, i.title, i.status, i.current_version, i.repos, i.updated_at, i.cancel_reason, i.cancelled_at, v.created_at AS version_at, (SELECT COUNT(*) FROM initiative_revisions r WHERE r.initiative_id = i.id AND r.state = 'pending') AS pending_revisions FROM initiatives i JOIN initiative_versions v ON v.initiative_id = i.id AND v.version = i.current_version${includeCancelled ? '' : " WHERE i.status <> 'archived'"} ORDER BY i.updated_at DESC`,
   );
-  return rows.map((r) => ({ ...r, repos: parseJson<Repo[]>(r.repos).map((x) => x.slug), pending_revisions: Number(r.pending_revisions) }));
+  return {
+    initiatives: rows.map((r) => ({ ...r, repos: parseJson<Repo[]>(r.repos).map((x) => x.slug), pending_revisions: Number(r.pending_revisions) })),
+    cancelled: await cancelledCount(ctx),
+  };
+}
+
+export async function cancelledCount(ctx: Ctx): Promise<number> {
+  return Number((await queryOne(ctx.pool, "SELECT COUNT(*) AS n FROM initiatives WHERE status = 'archived'"))?.n ?? 0);
 }
 
 export async function versionOf(conn: Conn, initiativeId: string, version: number) {
@@ -214,7 +225,7 @@ export async function getInitiative(ctx: Ctx, key: string, version?: number) {
     for (const b of parseJson<string[]>(v.changed)) if (shown.doc.blocks.some((x) => x.id === b)) updatedIn[b] = Number(v.version);
   }
   return {
-    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null })) },
+    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, cancel_reason: ((i as Record<string, unknown>).cancel_reason as string | null) ?? null, cancelled_at: ((i as Record<string, unknown>).cancelled_at as Date | null) ?? null, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null })) },
     version: shown,
     updated_in: updatedIn,
     versions: versions.map((v) => ({ ...v, version: Number(v.version), changed: parseJson<string[]>(v.changed) })),

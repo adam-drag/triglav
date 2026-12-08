@@ -259,7 +259,7 @@ const chatKindOf = async (conn: Parameters<typeof queryOne>[0], chatId: string) 
   return c.kind as string;
 };
 
-const publishAction = async (ctx: Ctx, actionId: string) => {
+export const publishAction = async (ctx: Ctx, actionId: string) => {
   const a = (await queryOne(ctx.pool, `SELECT id, chat_id, kind, summary, reason, state, result, auto, created_at FROM chat_actions WHERE id = ?`, [actionId]))!;
   const { chat_id, ...action } = a;
   publish(chat_id, { type: 'action', action: { ...action, auto: Number(action.auto) === 1 } as ChatAction });

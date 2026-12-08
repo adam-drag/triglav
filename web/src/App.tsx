@@ -2542,7 +2542,7 @@ function InitiativeCard({ s, group }: { s: InitiativeSummary; group?: Initiative
       </span>
       <span className="muted ini-card-sub">
         {s.repos.join(', ')} · design v{s.version}
-        {s.status !== 'active' ? ` · ${s.status}` : ''}
+        {s.status === 'archived' ? ' · Cancelled' : s.status !== 'active' ? ` · ${s.status}` : ''}
       </span>
       <CardBar cards={s.cards} />
       <span className="ini-card-facts">
@@ -2563,10 +2563,23 @@ function InitiativeCard({ s, group }: { s: InitiativeSummary; group?: Initiative
 
 /** The Initiatives page's cards: every initiative, active ones first. */
 function InitiativeCards({ version, groups }: { version: number; groups: InitiativeGroupData[] }) {
-  const { data, error } = useData<InitiativeSummary[]>('/api/initiative-summary', version);
+  // Cancelled projects are left out unless the Client asks; the count comes from the list route, so the toggle can show it.
+  const [showCancelled, setShowCancelled] = useState(false);
+  const { data, error } = useData<InitiativeSummary[]>(`/api/initiative-summary${showCancelled ? '?include_cancelled=1' : ''}`, version);
+  const count = useData<{ cancelled: number }>('/api/initiatives', version);
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading...</p>;
-  return <InitiativeGrid shown={data} groups={groups} />;
+  const cancelled = count.data?.cancelled ?? 0;
+  return (
+    <>
+      {(cancelled > 0 || showCancelled) && (
+        <label className="show-cancelled">
+          <input type="checkbox" data-testid="show-cancelled" checked={showCancelled} onChange={(e) => setShowCancelled(e.target.checked)} /> Show cancelled projects ({cancelled})
+        </label>
+      )}
+      <InitiativeGrid shown={data} groups={groups} />
+    </>
+  );
 }
 
 function InitiativeGrid({ shown, groups, none }: { shown: InitiativeSummary[]; groups: InitiativeGroupData[]; none?: ReactNode }) {
