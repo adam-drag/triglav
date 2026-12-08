@@ -32,6 +32,14 @@ export const BLOCK_KINDS = Object.keys(ID) as BlockKind[];
 const text = (max = MAX_BODY) => z.string().max(max);
 const line = z.string().min(1).max(300);
 const items = z.array(text(MAX_ITEM)).max(MAX_ITEMS);
+/** One choice of an open decision: one line of 1 to 200 characters, trimmed, with no control or format character (line breaks included). */
+export const MAX_CHOICES = 6;
+export const MAX_CHOICE = 200;
+const choice = z
+  .string()
+  .max(MAX_CHOICE * 2)
+  .refine((v) => v === v.trim() && v.length >= 1 && v.length <= MAX_CHOICE, `a choice is 1 to ${MAX_CHOICE} characters, with no space at either end`)
+  .refine((v) => !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(v), 'a choice is one line with no control character');
 const id = (kind: BlockKind) => z.string().regex(ID[kind], `not a ${kind} id`);
 
 export const GateSchema = z.discriminatedUnion('kind', [
@@ -47,7 +55,7 @@ export const BlockSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('text'), id: id('text'), title: line.optional(), body: text() }).strict(),
   z.object({ kind: z.literal('dod'), id: id('dod'), title: line, items }).strict(),
   z.object({ kind: z.literal('decision'), id: id('decision'), title: line, body: text(), superseded_by: text(300).optional() }).strict(),
-  z.object({ kind: z.literal('open'), id: id('open'), title: line, body: text(), options: text().optional(), rec: text().optional(), holds: text(500).optional(), closed: text(1000).optional() }).strict(),
+  z.object({ kind: z.literal('open'), id: id('open'), title: line, body: text(), options: text().optional(), rec: text().optional(), holds: text(500).optional(), choices: z.array(choice).min(1).max(MAX_CHOICES).optional(), closed: text(1000).optional() }).strict(),
   z.object({ kind: z.literal('contract'), id: id('contract'), title: line, body: text() }).strict(),
   z.object({ kind: z.literal('checkpoint'), id: id('checkpoint'), title: line, steps: items }).strict(),
   z.object({ kind: z.literal('wave'), id: id('wave'), title: line, when: text(1000), jobs: z.array(id('card')).max(40), checkpoint: id('checkpoint').optional() }).strict(),
@@ -267,12 +275,15 @@ export function describeRevision(base: Doc, rawOps: unknown): string[] {
     const old = before.get(b.id);
     if (!old) {
       lines.push(`Add ${label(b)}.`);
+      if (b.kind === 'open') b.choices?.forEach((c, n) => lines.push(`Choice ${n + 1} of ${b.id}: ${c}`));
       continue;
     }
     const fields = Object.keys({ ...old, ...b }).filter((k) => stable(old[k]) !== stable((b as Record<string, unknown>)[k]));
     if (!fields.length) continue;
     if (b.kind === 'open' && fields.includes('closed') && b.closed) lines.push(`Close ${label(b)}: ${b.closed.slice(0, 200)}`);
     else lines.push(`Change ${label(b)}: ${fields.join(', ')}.`);
+    // A choice is one line, so each is listed on its own line of the card.
+    if (b.kind === 'open' && fields.includes('choices')) b.choices?.forEach((c, n) => lines.push(`Choice ${n + 1} of ${b.id}: ${c}`));
   }
   for (const r of removed) lines.push(`Remove ${label(before.get(r) as { id: string; kind: string; title?: string })}.`);
   return lines;
