@@ -39,6 +39,8 @@ import { createInitiative, createInitiativeFromReport, requestDraft, setRepoGith
 import { linkReport, reportsOfInitiative, unlinkReport } from './initiative-reports.ts';
 import { answerOpenBlock, cardJobs, dismissCardChange, markGate, previewStart, recordGateOutput, startCard, startMilestone } from './initiative-jobs.ts';
 import { recordPrOutput } from './architect-wake.ts';
+import { feed } from './feed.ts';
+import { initiativeOverview } from './initiative-overview.ts';
 import { initiativeInbox } from './initiative-inbox.ts';
 import { initiativeSummaries } from './initiative-summary.ts';
 import { acceptEscalation, answersOfInitiative, autoDecisionsOf, approveAnswer, recordQuoteOutput, reopenAnswer, undoDecision } from './architect-answers.ts';
@@ -345,6 +347,8 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   });
   app.get('/api/artifacts', async (req) => listArtifacts(ctx.pool, (req.query as { job_id?: string }).job_id));
   app.get('/api/feed', async () => feed(ctx));
+  // The room's Overview tab: this initiative's jobs, agents and activity only. Client session route (never in OPEN_API_ROUTES).
+  app.get('/api/initiatives/:key/overview', async (req) => initiativeOverview(ctx, keyParam(req)));
   app.get('/api/map', async () => mapExtras(ctx, opts.transcriptDirs ?? {}));
   app.get('/api/queue', async () => clientQueue(ctx));
   app.get('/api/inbox', async (req) => clientInbox(ctx, (req.query as { read?: string }).read === '1'));
@@ -861,96 +865,4 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   });
 
   return app;
-}
-
-const FEED_TYPES = ['refinement.staff_posted', 'refinement.proposal_updated', 'refinement.approved', 'report.submitted', 'report.published', 'job_request.created', 'job_request.cancelled', 'artifact.recorded', 'review.submitted', 'review.verdict', 'delivery.reported', 'delivery.confirmed', 'job.status', 'message.posted', 'question.opened', 'decision.recorded', 'blocker.raised'];
-
-/** Short one-line notices for the Client: who did what on which job, with a link. No details. */
-async function feed(ctx: Ctx) {
-  const rows = await query(
-    ctx.pool,
-    `SELECT e.id, e.type, e.job_id, e.thread_id, e.actor, e.payload, e.created_at, a.nickname, a.role, j.linear_identifier
-     FROM events e LEFT JOIN agents a ON a.id = e.actor LEFT JOIN jobs j ON j.id = e.job_id
-     WHERE e.type IN (?) ORDER BY e.id DESC LIMIT 300`,
-    [FEED_TYPES],
-  );
-  const items = [];
-  for (const r of rows) {
-    const p = typeof r.payload === 'string' ? JSON.parse(r.payload) : (r.payload ?? {});
-    const who = r.actor === 'client' ? 'Client' : r.actor === 'scheduler' ? 'Scheduler' : r.nickname ? `${r.nickname} (${r.role})` : r.actor;
-    const job = r.linear_identifier ?? 'a job';
-    const jobLink = r.job_id ? `#/jobs/${r.job_id}` : null;
-    let text: string | null = null;
-    let link = jobLink;
-    switch (r.type) {
-      case 'artifact.recorded':
-        text = `${who} ${p.kind === 'pr' ? 'opened or updated PR' : p.kind === 'branch' ? 'created branch' : 'pushed'} ${p.label} on ${job}`;
-        link = p.url;
-        break;
-      case 'review.submitted':
-        text = `${who} finished work on ${job} (review round ${p.round})`;
-        break;
-      case 'review.verdict':
-        text = `${who} reviewed ${job}: ${p.outcome}`;
-        break;
-      case 'delivery.reported':
-        text = `${who} reported delivery on ${job}`;
-        break;
-      case 'delivery.confirmed':
-        text = `${who} confirmed delivery on ${job}`;
-        break;
-      case 'job.status':
-        if (p.to === 'done') text = `${job} is done`;
-        else if (p.to === 'blocked') text = `${job} is blocked`;
-        break;
-      case 'message.posted':
-        if (r.role === 'researcher') text = `${who} commented on ${job}`;
-        link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
-        break;
-      case 'question.opened':
-        text = `${who} asked a question on ${job}`;
-        link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
-        break;
-      case 'decision.recorded':
-        text = `${who} recorded a decision on ${job}`;
-        link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
-        break;
-      case 'refinement.staff_posted':
-        text = `${who} wrote on ${job} while refining it`;
-        link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
-        break;
-      case 'refinement.proposal_updated':
-        text = `${who} updated the proposal for ${job}`;
-        break;
-      case 'refinement.approved':
-        text = `Client approved the criteria for ${job}`;
-        break;
-      case 'report.submitted':
-        text = `${who} submitted report version ${p.version} on ${job}`;
-        break;
-      case 'report.published':
-        text = `${who} published report version ${p.version} of ${job}`;
-        break;
-      case 'job_request.created':
-        if (p.mode === 'takeover') {
-          text = `Client asked for a new Staff to take over ${job}`;
-          link = jobLink;
-          break;
-        }
-        text = `Client asked to start a ${p.kind === 'research' ? 'research job' : p.mode === 'link' ? 'job from a ticket link' : 'job from a prompt'}`;
-        link = '#/new';
-        break;
-      case 'job_request.cancelled':
-        text = 'Client cancelled a job request before it started';
-        link = '#/new';
-        break;
-      case 'blocker.raised':
-        text = `${who} raised a ${String(p.kind ?? 'blocker').replaceAll('_', ' ')} blocker on ${job}`;
-        link = '#/queue';
-        break;
-    }
-    if (text) items.push({ id: Number(r.id), type: r.type, at: r.created_at, text, link, job_id: r.job_id });
-    if (items.length >= 150) break;
-  }
-  return items;
 }

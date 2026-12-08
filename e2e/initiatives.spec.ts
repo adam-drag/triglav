@@ -40,6 +40,7 @@ test('the Architect proposes a design revision, the Client confirms it, and the 
     await openLive(page, 'initiatives');
     await expect(page.getByRole('link', { name: 'Public template pages' }).first()).toBeVisible();
     await page.goto(`/#/initiatives/${key}`);
+    await page.getByTestId('tab-design').click();
     await expect(page.getByTestId('room-version')).toHaveValue('17');
     await expect(page.locator('[data-testid="design-block"][data-id="D16"]')).toContainText('Template sharing works like sharing a Claude artifact.');
     await expect(page.getByTestId('updated-mark')).toHaveCount(0);
@@ -145,6 +146,7 @@ test('a block name in code or bold in an Architect reply links to that block on 
   try {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(`/#/initiatives/${key}`);
+    await page.getByTestId('tab-design').click();
     await expect(page.getByTestId('room-version')).toHaveValue('17');
     // The stub Architect repeats the message, so its reply carries the names as code, bold and plain text.
     await page.getByLabel('Message').fill('Look at `W-3`, **D16**, `public-run-loop`, D15 and `nope`');

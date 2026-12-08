@@ -23,6 +23,7 @@ test('New job creates two initiatives from the same title and repository, and bo
   // Both rooms open on their own addresses, at version 1, and History names the trigger as Created.
   for (const key of keys) {
     await page.goto(`/#/initiatives/${key}`);
+    await page.getByTestId('tab-design').click();
     await expect(page.getByTestId('room-version')).toHaveValue('1');
     await page.getByTestId('tab-history').click();
     await expect(page.getByTestId('history-trigger').first()).toHaveText('Created');

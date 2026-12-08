@@ -1907,8 +1907,8 @@ function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chi
 /** The room of one initiative. On a phone, one pane at a time with a toggle. */
 /** A tab of the room, and the block it opens to. */
 export type RoomOpen = (tab: RoomTab, target?: string) => void;
-type RoomTab = 'design' | 'plan' | 'research' | 'history';
-const ROOM_TABS: RoomTab[] = ['design', 'plan', 'research', 'history'];
+type RoomTab = 'overview' | 'design' | 'plan' | 'research' | 'history';
+const ROOM_TABS: RoomTab[] = ['overview', 'design', 'plan', 'research', 'history'];
 
 /**
  * An initiative's room. at is the rest of the route: #/initiatives/<key>/plan/<card> opens the Plan tab on that card, and
@@ -1916,8 +1916,8 @@ const ROOM_TABS: RoomTab[] = ['design', 'plan', 'research', 'history'];
  * waits for the Client in this initiative (App.tsx), with open to go to the tab an item lives on. It reloads with the room,
  * so a design change the Architect proposes in the chat (a chat event, not a Triglav one) shows in it at once.
  */
-export function InitiativePage({ k, version, at = [], inbox }: { k: string; version: number; at?: string[]; inbox?: (open: RoomOpen, version: number) => ReactNode }) {
-  const [tab, setTab] = useState<RoomTab>('design');
+export function InitiativePage({ k, version, at = [], inbox, overview }: { k: string; version: number; at?: string[]; inbox?: (open: RoomOpen, version: number) => ReactNode; overview?: (version: number) => ReactNode }) {
+  const [tab, setTab] = useState<RoomTab>('overview');
   const [pane, setPane] = useState<'design' | 'architect'>('design');
   const [shown, setShown] = useState<number | null>(null);
   const [nudge, setNudge] = useState(0);
@@ -2060,6 +2060,9 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
                 {i.chat_id && i.current_version === 1 && (first?.trigger_kind === 'create' || first?.trigger_kind === 'research') && <DraftBanner k={k} chat={chatSummary} />}
                 {inbox?.(open, version + nudge)}
                 <nav className="subtabs" aria-label="Room">
+                  <a href={`#/initiatives/${k}`} aria-current={tab === 'overview' ? 'page' : undefined} data-testid="tab-overview" onClick={(e) => (e.preventDefault(), setTab('overview'))}>
+                    Overview
+                  </a>
                   <a href={`#/initiatives/${k}`} aria-current={tab === 'design' ? 'page' : undefined} data-testid="tab-design" onClick={(e) => (e.preventDefault(), setTab('design'))}>
                     Design v{data.version.version}
                   </a>
@@ -2073,6 +2076,7 @@ export function InitiativePage({ k, version, at = [], inbox }: { k: string; vers
                     Research
                   </a>
                 </nav>
+                {tab === 'overview' && overview?.(version + nudge)}
                 {tab === 'design' && <DesignTab
                     k={k}
                     data={data}
