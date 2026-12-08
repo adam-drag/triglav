@@ -423,12 +423,7 @@ export async function startOfJobCard(conn: Conn, initiativeId: string, cardKey: 
   return row ? String(row.id) : undefined;
 }
 
-/**
- * Refuses a retry of a failed start whose card is no longer ready, for example because a gate of the card was reopened
- * after the failure. The retry is the same start, but the gates are read again, as a Start reads them. The initiative row
- * is locked for the read, so a cancel of the project cannot slip in between the check and the retry.
- */
-/** The first request of a retry chain and the card start it belongs to, if any. */
+/** The card start that a retry chain belongs to, if any. */
 async function rootStartOf(conn: Conn, requestId: string) {
   let root = requestId;
   for (let hops = 0; hops < 50; hops++) {
@@ -448,6 +443,11 @@ export async function lockInitiativeOfStart(conn: Conn, requestId: string) {
   if (start) await queryOne(conn, 'SELECT id FROM initiatives WHERE id = ? FOR UPDATE', [start.initiative_id]);
 }
 
+/**
+ * Refuses a retry of a failed start whose card is no longer ready, for example because a gate of the card was reopened
+ * after the failure. The retry is the same start, but the gates are read again, as a Start reads them. The initiative row
+ * is locked for the read, so a cancel of the project cannot slip in between the check and the retry.
+ */
 export async function assertRetryStillReady(conn: Conn, requestId: string) {
   const start = await rootStartOf(conn, requestId);
   if (!start) return;

@@ -43,6 +43,8 @@ async function openWork(conn: Conn, initiativeId: string): Promise<Open> {
   return out;
 }
 
+const sameSet = (a: string[], b: string[]) => a.length === b.length && new Set([...a, ...b]).size === a.length;
+
 /** The confirm's list: what cancelling the project would cancel. Read only; the cancel reads it again under the lock. */
 export async function cancelPreview(ctx: Ctx, key: string) {
   const i = await queryOne(ctx.pool, 'SELECT id, `key`, title, status FROM initiatives WHERE `key` = ?', [key]);
@@ -54,9 +56,10 @@ export async function cancelPreview(ctx: Ctx, key: string) {
 /**
  * Cancels the project in one transaction. The row is locked first (the order Start uses: the initiative, then its jobs) and
  * the status is set before anything that could wake the Architect, so a failure anywhere leaves the project active and its
- * jobs as they were.
+ * jobs as they were. When the confirm sends what it listed, the open work read under the lock must be exactly that, so a job
+ * that appeared after the Client read the confirm is never cancelled unseen.
  */
-export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string | null) {
+export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string | null, listed?: { jobs: string[]; starts: string[] }) {
   const reason = rawReason?.trim() || null;
   if (reason) {
     if (reason.length > MAX_CANCEL_REASON) throw invalid(`The reason is longer than ${MAX_CANCEL_REASON} characters.`);
@@ -84,6 +87,7 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
     if (i.chat_id) {
       // A card the Client already confirmed, or an auto-mode action, that has not reported back is failed here, so its result
       // never wakes the stopped Architect (finishHostAction acts only on a running card). A host command not yet taken is dropped.
+      for (const r of await query(conn, `SELECT id FROM chat_actions WHERE chat_id = ? AND state = 'running'`, [i.chat_id])) expired.push(String(r.id));
       await exec(conn, `UPDATE chat_actions SET state = 'failed', result = 'The project was cancelled before this finished.' WHERE chat_id = ? AND state = 'running'`, [i.chat_id]);
       await exec(conn, `UPDATE chat_commands SET taken_at = ? WHERE chat_id = ? AND kind = 'host' AND taken_at IS NULL`, [now, i.chat_id]);
     }
@@ -91,6 +95,9 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
     await exec(conn, `UPDATE initiative_revisions SET state = 'expired', decided_at = ? WHERE initiative_id = ? AND state = 'pending'`, [now, i.id]);
 
     const open = await openWork(conn, String(i.id));
+    if (listed && !sameSet(listed.jobs, open.jobs.map((j) => j.id)) || listed && !sameSet(listed.starts, open.starting.map((x) => x.request_id))) {
+      throw conflict('The open work changed. Reload and confirm again.');
+    }
     for (const j of open.jobs) await cancelJobTreeIn(conn, ctx, j.id, 'client', reason ? `Project cancelled: ${reason}` : 'Project cancelled');
     for (const s of open.starting) await cancelStart(conn, ctx, s.request_id);
 

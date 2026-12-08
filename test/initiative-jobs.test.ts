@@ -3718,6 +3718,20 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       await expect(cancelInitiative(env.ctx, key)).rejects.toThrow(/cannot be cancelled/);
     });
 
+    it('cancels only what the confirm listed: a job that appeared after the preview refuses the cancel and leaves the project active', async () => {
+      const { key, a, d } = await busyRoom();
+      const p = await cancelPreview(env.ctx, key);
+      const listed = { jobs: p.jobs.map((j) => j.id), starts: p.starting.map((x) => x.request_id) };
+      await cancelInitiative(env.ctx, key, null, { jobs: listed.jobs.slice(1), starts: listed.starts }).then(
+        () => { throw new Error('should refuse'); },
+        (e) => expect(String(e.message)).toMatch(/open work changed/),
+      );
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [a.job_id])).not.toMatchObject({ status: 'cancelled' });
+      expect(await cancelInitiative(env.ctx, key, null, listed)).toMatchObject({ cancelled_jobs: 1, cancelled_starts: 1 });
+      expect(d.request_id).toBeTruthy();
+    });
+
     it('fails a running action and drops its host command, so its result never restarts the stopped Architect, and takes no new card', async () => {
       const key = await room();
       const chat = await chatOf(key);

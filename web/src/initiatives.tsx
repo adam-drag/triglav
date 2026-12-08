@@ -1984,7 +1984,13 @@ function CancelProject({ k, onChanged }: { k: string; onChanged: () => void }) {
           disabled={act.busy}
           onClick={() =>
             void act.run(async () => {
-              await post(`/api/initiatives/${k}/cancel`, { reason: reason.trim() || null });
+              try {
+                // What the confirm listed: the server refuses when the open work is no longer exactly this.
+                await post(`/api/initiatives/${k}/cancel`, { reason: reason.trim() || null, jobs: preview.jobs.map((j) => j.id), starts: preview.starting.map((x) => x.request_id) });
+              } catch (e) {
+                if (e instanceof Error && /open work changed/.test(e.message)) setPreview(await get<CancelPreview>(`/api/initiatives/${k}/cancel-preview`));
+                throw e;
+              }
               setPreview(null);
               onChanged();
             })

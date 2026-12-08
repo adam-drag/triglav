@@ -609,7 +609,10 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // Cancel a project and restore it (src/initiative-cancel.ts, D13). Client-session routes: not in OPEN_API_ROUTES or
   // PUBLIC_OPEN_ROUTES, and no MCP, Architect or Operator tool reaches them.
   app.get('/api/initiatives/:key/cancel-preview', async (req) => cancelPreview(ctx, keyParam(req)));
-  app.post('/api/initiatives/:key/cancel', async (req) => cancelInitiative(ctx, keyParam(req), z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish() }).strict().parse(req.body ?? {}).reason));
+  app.post('/api/initiatives/:key/cancel', async (req) => {
+    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(200).optional(), starts: z.array(z.string().max(64)).max(200).optional() }).strict().parse(req.body ?? {});
+    return cancelInitiative(ctx, keyParam(req), b.reason, b.jobs || b.starts ? { jobs: b.jobs ?? [], starts: b.starts ?? [] } : undefined);
+  });
   app.post('/api/initiatives/:key/restore', async (req) => restoreInitiative(ctx, keyParam(req)));
   app.post('/api/initiatives', { bodyLimit: 5_000_000 }, async (req) => importInitiative(ctx, req.body));
   // New initiative from the New job form (C-create): the server makes the key and version 1. A Client-session route (not in
