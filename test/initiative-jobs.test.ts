@@ -3730,6 +3730,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [a.job_id])).not.toMatchObject({ status: 'cancelled' });
       expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'stop'`, [await chatOf(key)])).toBeFalsy();
       await expect(cancelInitiative(env.ctx, key, null, { jobs: listed.jobs, starts: [] })).rejects.toThrow(/open work changed/);
+      await expect(cancelInitiative(env.ctx, key, null, { jobs: [listed.jobs[0], listed.jobs[0]], starts: listed.starts })).rejects.toThrow(/open work changed/);
       expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
       expect(await cancelInitiative(env.ctx, key, null, listed)).toMatchObject({ cancelled_jobs: 1, cancelled_starts: 1 });
       expect(d.request_id).toBeTruthy();

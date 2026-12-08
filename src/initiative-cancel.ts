@@ -43,7 +43,7 @@ async function openWork(conn: Conn, initiativeId: string): Promise<Open> {
   return out;
 }
 
-const sameSet = (a: string[], b: string[]) => a.length === b.length && new Set([...a, ...b]).size === a.length;
+const sameSet = (a: string[], b: string[]) => a.length === b.length && new Set(a).size === a.length && b.every((x) => a.includes(x));
 
 /** The confirm's list: what cancelling the project would cancel. Read only; the cancel reads it again under the lock. */
 export async function cancelPreview(ctx: Ctx, key: string) {
@@ -57,7 +57,7 @@ export async function cancelPreview(ctx: Ctx, key: string) {
  * Cancels the project in one transaction. The row is locked first (the order Start uses: the initiative, then its jobs) and
  * the status is set before anything that could wake the Architect, so a failure anywhere leaves the project active and its
  * jobs as they were. When the confirm sends what it listed, the open work read under the lock must be exactly that, so a job
- * that appeared after the Client read the confirm is never cancelled unseen.
+ * that appeared after the Client read the confirm is never cancelled unseen. Only the top-level jobs and the starts are compared: a subjob that Staff opens under a listed job meanwhile is cancelled with its parent, as the job page's Cancel does.
  */
 export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string | null, listed?: { jobs: string[]; starts: string[] }) {
   const reason = rawReason?.trim() || null;
