@@ -6,6 +6,8 @@ import { checkpointHash, gateKeyOf } from './card-state.ts';
 import { architectChatInitiative, insertArchitectChat } from './chat.ts';
 import { assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
 import { REPO_NAME } from './gate-check.ts';
+import { figmaView } from './figma.ts';
+import type { FigmaSourceRecord } from './initiative-figma.ts';
 
 /**
  * Initiatives: a layer above jobs with a living design (src/design.ts) in immutable versions, and an Architect chat that
@@ -214,7 +216,7 @@ export async function getInitiative(ctx: Ctx, key: string, version?: number) {
     for (const b of parseJson<string[]>(v.changed)) if (shown.doc.blocks.some((x) => x.id === b)) updatedIn[b] = Number(v.version);
   }
   return {
-    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null })) },
+    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null })), figma: figmaView(i, ctx.figma !== null, ctx.figmaSync) },
     version: shown,
     updated_in: updatedIn,
     versions: versions.map((v) => ({ ...v, version: Number(v.version), changed: parseJson<string[]>(v.changed) })),
@@ -267,7 +269,7 @@ export async function revisionView(ctx: Ctx, key: string, revisionId: string) {
  * Stores a revision the Architect proposed, after checking it applies cleanly to the current version. Returns the lines
  * of the Confirm card, written from the stored operations.
  */
-export async function storeRevision(conn: Conn, ctx: Ctx, initiativeId: string, rawOps: unknown, summary: string, sources: { job_id: string; version: number; title: string }[] = []) {
+export async function storeRevision(conn: Conn, ctx: Ctx, initiativeId: string, rawOps: unknown, summary: string, sources: { job_id: string; version: number; title: string }[] = [], figma: FigmaSourceRecord | null = null) {
   const i = await initiativeById(conn, initiativeId);
   if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}.`);
   const base = await versionOf(conn, i.id, i.current_version);
@@ -281,7 +283,7 @@ export async function storeRevision(conn: Conn, ctx: Ctx, initiativeId: string, 
   if (!lines.length) throw invalid('This revision changes nothing.');
   const id = newId('rev');
   const stored = sources.map((s) => ({ job_id: s.job_id, version: s.version }));
-  await exec(conn, `INSERT INTO initiative_revisions (id, initiative_id, base_version, ops, summary, state, created_at, sources) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)`, [id, i.id, base.version, JSON.stringify(rawOps), summary.slice(0, 1000), ctx.clock.now(), stored.length ? JSON.stringify(stored) : null]);
+  await exec(conn, `INSERT INTO initiative_revisions (id, initiative_id, base_version, ops, summary, state, created_at, sources, figma_source) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)`, [id, i.id, base.version, JSON.stringify(rawOps), summary.slice(0, 1000), ctx.clock.now(), stored.length ? JSON.stringify(stored) : null, figma ? JSON.stringify(figma) : null]);
   return { id, base_version: base.version, lines };
 }
 
@@ -293,6 +295,11 @@ export async function describeStoredRevision(conn: Conn, revisionId: string): Pr
   // The research the revision draws on, from the database: the title of the linked report and its version. Unverified.
   // First on the card, so the cut of cardText (CARD_MAX) never drops them.
   const lines: string[] = [];
+  // The Figma file the revision draws on: the name and the last change recorded when it was proposed. Unverified.
+  if (r.figma_source) {
+    const f = parseJson<FigmaSourceRecord>(r.figma_source);
+    lines.push(`Figma source (unverified): ${f.name || f.file_key}, last changed ${f.last_modified}.`);
+  }
   for (const s of r.sources ? parseJson<{ job_id: string; version: number }[]>(r.sources) : []) {
     const rep = await queryOne(conn, 'SELECT j.title FROM jobs j WHERE j.id = ?', [s.job_id]);
     lines.push(`Research source (unverified): ${rep ? rep.title : s.job_id}, report version ${s.version}.`);

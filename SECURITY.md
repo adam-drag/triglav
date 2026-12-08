@@ -16,7 +16,7 @@ Triglav runs on your own machine and starts AI agents with real permissions. A r
 
 - A route that is reachable without the credential the README says it needs (the dashboard session, the enrollment key, the runner key, or a chat token).
 - A way for the server, a ticket, the message board or agent text to make the host runner run a command it did not build itself.
-- A secret (`ORCH_*`, `MYSQL_*`, `DATABASE_URL`, `LINEAR_API_KEY`, a session id or a chat token) that reaches a child process, a command line, a log or the dashboard.
+- A secret (`ORCH_*`, `MYSQL_*`, `DATABASE_URL`, `LINEAR_API_KEY`, `FIGMA_TOKEN`, a session id or a chat token) that reaches a child process, a command line, a log or the dashboard.
 - A research run, a code reviewer or the Operator that can edit files, run a shell command or use a tool outside its fixed list.
 - Agent, ticket or reviewer text that renders as HTML, a link or markdown where the README says it is plain text.
 - An Operator action that runs without the Client's Confirm.
