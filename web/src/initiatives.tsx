@@ -136,6 +136,81 @@ function RepoSettings({ k, repo, onSaved }: { k: string; repo: Json; onSaved: ()
   );
 }
 
+/**
+ * The initiative's Figma link: a full figma.com design or file link, set, changed or cleared by the Client. A setting, not a
+ * new version of the design. The server checks the file each morning and tells the Architect when it changed since the last check.
+ */
+function FigmaPanel({ k, figma, onSaved }: { k: string; figma: Json; onSaved: () => void }) {
+  const act = useAction();
+  const [value, setValue] = useState<string>(figma.url ?? '');
+  const [saved, setSaved] = useState(false);
+  const send = async (url: string | null) => {
+    setSaved(false);
+    const ok = await act.run(() => post(`/api/initiatives/${k}/figma`, { url }, 'PUT'));
+    if (ok) {
+      setSaved(true);
+      setValue(url ?? '');
+      onSaved();
+    }
+  };
+  const save = (e: FormEvent) => {
+    e.preventDefault();
+    send(value.trim() === '' ? null : value.trim());
+  };
+  return (
+    <section className="figma-panel" data-testid="figma-panel" aria-label="Figma">
+      <h3>Figma</h3>
+      <p className="muted">
+        Paste a full Figma design or file link (https://www.figma.com/design/...). Triglav checks the file each morning, tells the Architect when it changed since the last check, and lets the Architect read it. The link is a setting, not a new version of the design.
+      </p>
+      {!figma.configured && (
+        <p className="muted" data-testid="figma-not-configured">
+          Figma is not set up on this server (FIGMA_TOKEN is not set). The link is kept, but the file is not checked.
+        </p>
+      )}
+      {figma.url && (
+        <dl className="figma-state">
+          <dt>File</dt>
+          <dd>
+            <a href={figma.url} target="_blank" rel="noopener noreferrer" data-testid="figma-link">
+              {figma.name ?? figma.file_key}
+            </a>
+          </dd>
+          <dt>Last changed in Figma</dt>
+          <dd data-testid="figma-changed">{figma.changed_at ? fmt(figma.changed_at) : figma.last_modified ? 'No change since Triglav first checked it' : 'Not checked yet'}</dd>
+          <dt>Last synced</dt>
+          <dd data-testid="figma-checked">{figma.synced_day ? `${figma.synced_day}, morning check at ${figma.sync_at} (${figma.sync_zone})` : 'Not yet'}</dd>
+        </dl>
+      )}
+      {figma.error && (
+        <p className="field-error" data-testid="figma-error">
+          The last check failed: {figma.error} Triglav tries again every ten minutes until one succeeds.
+        </p>
+      )}
+      <form onSubmit={save} data-testid="figma-form">
+        <label className="field-label">
+          Figma link
+          <input data-testid="figma-url" value={value} placeholder="https://www.figma.com/design/..." onChange={(e) => (setValue(e.target.value), setSaved(false))} />
+        </label>
+        <button data-testid="figma-save" disabled={act.busy}>
+          {act.busy ? 'Saving...' : 'Save'}
+        </button>
+        {figma.url && (
+          <button type="button" data-testid="figma-clear" disabled={act.busy} onClick={() => send(null)}>
+            Remove link
+          </button>
+        )}
+      </form>
+      {saved && (
+        <p className="muted" role="status" data-testid="figma-saved">
+          Saved. A new file starts its record: its first check sets the baseline and does not wake the Architect.
+        </p>
+      )}
+      {act.error && <p className="field-error" data-testid="figma-error-save">{act.error}</p>}
+    </section>
+  );
+}
+
 /** The initiatives page: the cards App draws as children (with progress and what waits), and the import form. */
 export function InitiativesPage({ children }: { children: ReactNode }) {
   const act = useAction();
@@ -1923,6 +1998,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
   const [nudge, setNudge] = useState(0);
   const [chips, setChips] = useState<Chip[]>([]);
   const [showRepos, setShowRepos] = useState(false);
+  const [showFigma, setShowFigma] = useState(false);
   // A block name clicked in the chat: its tab and the design pane open, and that tab shows the block (DesignTab opens its
   // row, PlanTab picks the card or shows the wave) and clears the target.
   const [target, setTarget] = useState<string | null>(null);
@@ -2039,9 +2115,13 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
               <button type="button" data-testid="repos-open" aria-pressed={showRepos} onClick={() => setShowRepos((v) => !v)}>
                 Repositories
               </button>
+              <button type="button" data-testid="figma-open" aria-pressed={showFigma} onClick={() => setShowFigma((v) => !v)}>
+                Figma
+              </button>
               <AutoModeSwitch k={k} view={autoView} onChanged={autoChanged} />
             </div>
             {showRepos && <ReposPanel k={k} repos={i.repos} onSaved={reload} />}
+            {showFigma && <FigmaPanel k={k} figma={i.figma ?? { configured: false, url: null }} onSaved={reload} />}
             {autoView?.on && (
               <p className="auto-banner" data-testid="auto-banner">
                 Auto mode: the Architect decides low-risk blockers for you until {fmt(autoView.until ?? '')}. Anything that changes scope, data, security, billing or what users see still comes to you.

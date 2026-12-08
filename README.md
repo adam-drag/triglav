@@ -100,6 +100,7 @@ You need:
 - **Claude Code and/or Codex**, installed and signed in. Each researcher runs in its own runtime (Codex by default); when only one of the two is installed, that one is used.
 - **`gh`** (the GitHub CLI), signed in, if Seniors should open PRs and run the Copilot review loop.
 - Optional: a read-only **Linear** API key. Without it, Staff reads tickets through your Linear MCP instead.
+- Optional: a read-only **Figma** personal access token (`FIGMA_TOKEN`). With it, a project can link a Figma file: Triglav checks the file each morning (`FIGMA_SYNC_AT`, default 07:00, in `FIGMA_SYNC_TZ`, default the server's own zone) and the Architect can read it. Only the server reads it; agents never get it.
 
 ## Safety, plainly
 

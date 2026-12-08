@@ -10,6 +10,7 @@ import { failUnregisteredStarts } from './job-requests.ts';
 import { queueGateChecks } from './initiative-jobs.ts';
 import { expireStaleCards } from './operator-actions.ts';
 import { digestArchitects, flushArchitectWakes } from './architect-wake.ts';
+import { watchFigma } from './initiative-figma.ts';
 import { postHeldDecisions } from './architect-answers.ts';
 import { lockJob, refreshFromLinear } from './jobs.ts';
 import { addSeconds, newId } from './lib.ts';
@@ -175,6 +176,8 @@ function every(intervalMs: number, name: string, task: () => Promise<void>): () 
 /** Deadlines and leases tick every second. Linear refresh runs on its own, so a slow Linear never delays them. */
 export function startScheduler(ctx: Ctx, intervalMs = 1000, telemetry: { claude?: string; codex?: string } = {}): () => void {
   const stops = [every(intervalMs, 'scheduler tick', () => tick(ctx)), every(60_000, 'linear refresh', () => refreshFromLinear(ctx))];
+  // A linked Figma file gets its morning check when it is due (watchFigma); the minute only decides when to look.
+  if (ctx.figma) stops.push(every(60_000, 'figma watch', () => watchFigma(ctx)));
   if (telemetry.claude || telemetry.codex) stops.push(every(60_000, 'telemetry', () => ingestTelemetry(ctx, telemetry)));
   return () => stops.forEach((stop) => stop());
 }

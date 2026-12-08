@@ -3,6 +3,7 @@ import type { Pool, PoolConnection } from 'mysql2/promise';
 import { withTx } from './db.ts';
 import type { Clock } from './lib.ts';
 import type { LinearSource } from './linear.ts';
+import type { FigmaSource } from './figma.ts';
 
 /** Fixed policy values. They are constants until a real need for configuration appears. */
 export const POLICY = {
@@ -78,14 +79,18 @@ export interface Ctx {
   pool: Pool;
   clock: Clock;
   linear: LinearSource | null;
+  /** Figma's REST API, or null when FIGMA_TOKEN is not set: the links still save, and nothing is checked. */
+  figma: FigmaSource | null;
+  /** The morning check of linked Figma files: local time and zone (src/figma.ts, figmaSyncFromEnv). */
+  figmaSync: { at: string; zone: string };
   bus: EventEmitter;
   baseUrl: string;
 }
 
-export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; baseUrl: string }): Ctx {
+export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; figma?: FigmaSource | null; figmaSync?: { at: string; zone: string }; baseUrl: string }): Ctx {
   const bus = new EventEmitter();
   bus.setMaxListeners(0);
-  return { ...opts, bus };
+  return { ...opts, figma: opts.figma ?? null, figmaSync: opts.figmaSync ?? { at: '07:00', zone: 'UTC' }, bus };
 }
 
 /** Runs fn in a transaction and wakes waiters after commit. */
