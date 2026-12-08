@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { Ctx } from './context.ts';
 import { tx } from './context.ts';
 import { exec, query, queryOne, type Conn } from './db.ts';
+import { CLOSED } from './jobs.ts';
 import { BLOCK_KINDS, OpsSchema } from './design.ts';
 import { AppError, forbidden, invalid } from './lib.ts';
 import { describeStoredRevision, initiativeById, storeRevision, versionOf } from './initiatives.ts';
@@ -236,16 +237,17 @@ export function buildArchitectServer(ctx: Ctx, chatId: string, initiativeId: str
   );
   tool(
     'propose_action',
-    "Ask the Client to run one command for your initiative. mark_pr_ready (job_id, and blocker_id when a client decision asks for it): mark the pull request of that job or its subjobs ready for review on GitHub (gh pr ready, run on this machine). The PR comes from the newest review package that passed the local review gate, or else the newest delivery, and must be in the card's repository; the blocker is resolved once gh succeeds. In auto mode mark_pr_ready runs at once, without a Confirm card. It never merges. start_card (card): start a ready card, as the Plan tab's Start does, from the current design version. start_milestone (milestone): start a milestone that cards wait for. The job, card or milestone must be your initiative's. The Client sees a Confirm card written by Triglav, not by you, and nothing runs until they confirm. After you call this, say in one sentence what you asked for and stop: Triglav tells you the outcome.",
+    "Ask the Client to run one command for your initiative. mark_pr_ready (job_id, and blocker_id when a client decision asks for it): mark the pull request of that job or its subjobs ready for review on GitHub (gh pr ready, run on this machine). The PR comes from the newest review package that passed the local review gate, or else the newest delivery, and must be in the card's repository; the blocker is resolved once gh succeeds. In auto mode mark_pr_ready runs at once, without a Confirm card. It never merges. start_card (card): start a ready card, as the Plan tab's Start does, from the current design version. start_milestone (milestone): start a milestone that cards wait for. set_job_base_branch (job_id, base_branch): change the base branch of that job, so its later local reviews and gate checks compare with origin/<base_branch>; only when the Client asks for it in the room. The job, card or milestone must be your initiative's. The Client sees a Confirm card written by Triglav, not by you, and nothing runs until they confirm. After you call this, say in one sentence what you asked for and stop: Triglav tells you the outcome.",
     {
-      action: z.enum(['mark_pr_ready', 'start_card', 'start_milestone']),
-      job_id: z.string().min(1).max(64).optional().describe('For mark_pr_ready.'),
+      action: z.enum(['mark_pr_ready', 'start_card', 'start_milestone', 'set_job_base_branch']),
+      job_id: z.string().min(1).max(64).optional().describe('For mark_pr_ready and set_job_base_branch.'),
+      base_branch: z.string().min(1).max(300).optional().describe('For set_job_base_branch: the new base branch name, for example main.'),
       blocker_id: z.string().min(1).max(40).optional().describe('For mark_pr_ready: the open client decision of that job that asks for it.'),
       card: z.string().min(1).max(64).optional().describe('For start_card: the card key.'),
       milestone: z.string().min(1).max(24).optional().describe('For start_milestone: the name the cards\' milestone gates use.'),
       reason: z.string().max(500).optional().describe('Why, in one sentence. The Client sees it beside the card.'),
     },
-    async ({ action, job_id, blocker_id, card, milestone, reason }) => {
+    async ({ action, job_id, blocker_id, card, milestone, base_branch, reason }) => {
       const i = await own(undefined);
       const ini = await queryOne(ctx.pool, 'SELECT architect_agent_id FROM initiatives WHERE id = ?', [i.id]);
       const architectId = ini?.architect_agent_id ? String(ini.architect_agent_id) : null;
@@ -253,6 +255,12 @@ export function buildArchitectServer(ctx: Ctx, chatId: string, initiativeId: str
       if (action === 'mark_pr_ready') {
         if (!job_id) throw invalid('mark_pr_ready needs job_id.');
         args = await prReadyTarget(ctx.pool, i, job_id, blocker_id, architectId);
+      } else if (action === 'set_job_base_branch') {
+        if (!job_id || !base_branch) throw invalid('set_job_base_branch needs job_id and base_branch.');
+        await assertJobOfInitiative(ctx.pool, i.id, job_id);
+        const job = await queryOne(ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [job_id]);
+        if ((CLOSED as string[]).includes(String(job!.status))) throw invalid(`Job ${job_id} is ${job!.status}, so its base branch does not change.`);
+        args = { job_id, base_branch };
       } else if (action === 'start_card') {
         if (!card) throw invalid('start_card needs card.');
         const preview = await previewStart(ctx, i.key, card);

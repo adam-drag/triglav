@@ -1275,6 +1275,28 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       });
     });
 
+    it('changes a job\'s base branch only through a Confirm card, and refuses a bad branch and a job of another initiative', async () => {
+      const key = await room();
+      const other = await room();
+      const s = await staff();
+      const a = await startAndRegister(s, key, 'a');
+      const b = await startAndRegister(s, other, 'a');
+      const arch = await architectOf(key);
+      const baseOf = async (jobId: string) => (await queryOne(env.ctx.pool, 'SELECT base_branch FROM jobs WHERE id = ?', [jobId]))!.base_branch;
+      // A name git refuses is refused before a card is placed.
+      expect(await arch.call({ action: 'set_job_base_branch', job_id: a.job_id, base_branch: 'bad..name' })).toMatchObject({ error: expect.stringMatching(/valid git branch/) });
+      // A job of the other initiative is refused.
+      expect(await arch.call({ action: 'set_job_base_branch', job_id: b.job_id, base_branch: 'MAN-844-x' })).toHaveProperty('error');
+      // A valid request waits on a card; nothing changes until the Client confirms.
+      expect(await arch.call({ action: 'set_job_base_branch', job_id: a.job_id, base_branch: 'MAN-844-x', reason: 'The Client asked.' })).toMatchObject({ card: expect.stringContaining('from main to MAN-844-x') });
+      const card = await lastCard(arch.chatId);
+      expect(card).toMatchObject({ kind: 'set_job_base_branch', state: 'pending' });
+      expect(await baseOf(a.job_id)).toBe('main');
+      await decideAction(env.ctx, arch.chatId, card.id, 'confirm');
+      expect(await baseOf(a.job_id)).toBe('MAN-844-x');
+      expect(await queryOne(env.ctx.pool, `SELECT COUNT(*) AS n FROM events WHERE type = 'job.base_branch_changed' AND job_id = ?`, [a.job_id])).toEqual({ n: 1 });
+    });
+
     it('marks a job\'s pull request ready through a Confirm card, the runner running gh pr ready on it', async () => {
       const key = await room();
       const s = await staff();

@@ -7,8 +7,8 @@ import { publish } from './chat-queue.ts';
 import { tx, type Ctx } from './context.ts';
 import { exec, query, queryOne, withTx, type Conn } from './db.ts';
 import { emit } from './events.ts';
-import { createJobRequest, MAX_PATH, MAX_PROMPT, MAX_URL } from './job-requests.ts';
-import { lockJob, reassignStaff, setControl } from './jobs.ts';
+import { checkBranch, createJobRequest, MAX_PATH, MAX_PROMPT, MAX_URL } from './job-requests.ts';
+import { lockJob, reassignStaff, setControl, setJobBaseBranch } from './jobs.ts';
 import { conflict, invalid, newId, notFound, RetryableAction } from './lib.ts';
 import { applyAddendum, CONFIRM_SUMMARY_MAX, closeAddendum, describeAddendum } from './architect-addenda.ts';
 import { updateRoleModel } from './models.ts';
@@ -245,6 +245,22 @@ export const ARCHITECT_ACTIONS: Record<string, Def> = {
     run: async (ctx, a) => {
       await startMilestone(ctx, a.initiative, a.milestone);
       return `Started milestone ${a.milestone}.`;
+    },
+  },
+  // Asked for on 2026-12-08: the Client asks the Architect in the room, and the change still waits for the Client's Confirm.
+  // The branch is checked when the request is made and again here, by the same rule as a job's own base branch.
+  set_job_base_branch: {
+    description:
+      "Ask the Client to change the base branch of a job of the initiative. Later local reviews and gate checks of the job compare with origin/<base_branch>. The job's worktree and the reviews already run stay as they are. A job that is done or cancelled is refused.",
+    schema: z.object({ job_id: id, base_branch: z.string().min(1).max(300).transform((b) => checkBranch(b)) }),
+    describe: async (ctx, a) => {
+      const j = await queryOne(ctx.pool, 'SELECT linear_identifier, title, base_branch FROM jobs WHERE id = ?', [a.job_id]);
+      if (!j) throw notFound(`Job ${a.job_id}`);
+      return `Change the base branch of ${j.linear_identifier} ${j.title} from ${j.base_branch} to ${a.base_branch}. Later local reviews and gate checks of the job compare with origin/${a.base_branch}. Its worktree and the reviews already run stay as they are.`;
+    },
+    run: async (ctx, a) => {
+      const r = await setJobBaseBranch(ctx, a.job_id, a.base_branch);
+      return r.changed ? `The base branch of ${a.job_id} is now ${a.base_branch}.` : `The base branch of ${a.job_id} was already ${a.base_branch}.`;
     },
   },
 };
