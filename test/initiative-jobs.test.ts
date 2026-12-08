@@ -3761,6 +3761,15 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       expect(((await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } })) as any).isError).toBeFalsy();
     });
 
+    it('refuses an auto-mode host action for a cancelled project and queues nothing', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      await cancelInitiative(env.ctx, key);
+      await expect(runAutoAction(env.ctx, chat, 'mark_pr_ready', { job_id: 'job_x', pr_url: 'https://github.com/owner/app/pull/12' }, 'Ready.', undefined, async () => {})).rejects.toThrow(/cancelled/);
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host'`, [chat])).toBeFalsy();
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_actions WHERE chat_id = ? AND kind = 'mark_pr_ready'`, [chat])).toBeFalsy();
+    });
+
     it('fails a running action and drops its host command, so its result never restarts the stopped Architect, and takes no new card', async () => {
       const key = await room();
       const chat = await chatOf(key);

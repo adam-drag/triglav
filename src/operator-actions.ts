@@ -304,6 +304,10 @@ export async function runAutoAction(ctx: Ctx, chatId: string, kind: string, args
   const def = ARCHITECT_ACTIONS[kind];
   if (!def?.host) throw invalid(`${kind} does not run in auto mode.`);
   const placed = await tx(ctx, async (conn) => {
+    // The initiative row is locked and read before the check, as the project cancel locks it, so a cancel that commits
+    // first is seen here and one that comes later waits: gh pr ready never runs for a project the Client cancelled.
+    const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? FOR UPDATE`, [chatId]);
+    if (ini && ini.status !== 'active') throw conflict('This project is cancelled, so nothing is run for it.');
     await check(conn);
     const id = newId('act');
     const text = short(summary, CONFIRM_SUMMARY_MAX);
