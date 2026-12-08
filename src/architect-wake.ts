@@ -139,7 +139,7 @@ export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string
  * through the batch, so a walk of several answers is one turn. Runs in the answer's transaction.
  */
 export async function wakeForOpenAnswer(conn: Conn, ctx: Ctx, initiativeId: string, blockId: string, closed: string) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'open_answer', job_id: '', thread_id: null, blocker_id: null, excerpt: closed.slice(0, 1000), block_id: blockId });
 }

@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
 import { exec, parseJson, query, queryOne } from '../src/db.ts';
 import { emit } from '../src/events.ts';
-import { ARCHITECT_WAKE_MS, digestArchitects, flushArchitectWakes, recordPrOutput, routeToArchitect } from '../src/architect-wake.ts';
+import { ARCHITECT_WAKE_MS, digestArchitects, flushArchitectWakes, recordPrOutput, routeToArchitect, wakeForOpenAnswer } from '../src/architect-wake.ts';
 import { newId } from '../src/lib.ts';
 import { applyRevision, closeRevision, getInitiative, importInitiative, initiativeByKey, keepGateMet, revisionView, storeRevision, versionOf } from '../src/initiatives.ts';
 import { ADDENDUM_MAX_CHARS, addendumCardText, applyAddendum, changeRoomMin, CONFIRM_SUMMARY_MAX, describeAddendum, insertAddendum } from '../src/architect-addenda.ts';
@@ -3716,6 +3716,14 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       await expect(cancelInitiative(env.ctx, key, 'x'.repeat(501))).rejects.toThrow(/longer than/);
       await cancelInitiative(env.ctx, key);
       await expect(cancelInitiative(env.ctx, key)).rejects.toThrow(/cannot be cancelled/);
+    });
+
+    it('does not queue a wake for an answered open decision once the project is cancelled', async () => {
+      const key = await room();
+      await cancelInitiative(env.ctx, key);
+      const id = String((await queryOne(env.ctx.pool, 'SELECT id FROM initiatives WHERE `key` = ?', [key]))!.id);
+      await tx(env.ctx, (conn) => wakeForOpenAnswer(conn, env.ctx, id, 'O-x', 'closed'));
+      expect((await queryOne(env.ctx.pool, 'SELECT architect_wake_pending FROM initiatives WHERE `key` = ?', [key]))!.architect_wake_pending).toBeNull();
     });
 
     it('expires pending design revisions and the Architect\'s Confirm cards through their own close step', async () => {

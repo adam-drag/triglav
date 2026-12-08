@@ -230,6 +230,7 @@ function rowNote(b: Json): string | null {
 function Block({ b, updated, open = true, onToggle, children }: { b: Json; updated: number | undefined; open?: boolean; onToggle?: () => void; children: ReactNode }) {
   const quote = useContext(QuoteContext);
   const answers = useContext(AnswerContext);
+  const cancelled = useContext(CancelledContext);
   const field = quoteField(b);
   const note = onToggle ? rowNote(b) : null;
   const label = (
@@ -269,7 +270,7 @@ function Block({ b, updated, open = true, onToggle, children }: { b: Json; updat
       </div>
       {open && <div className="block-content">{children}</div>}
       {/* An undecided open decision shows its answer buttons even while its row is closed, so the Client need not open it. */}
-      {answers && b.kind === 'open' && !b.closed && !answers.answered.has(b.id) && (
+      {answers && !cancelled && b.kind === 'open' && !b.closed && !answers.answered.has(b.id) && (
         <div className="block-answer">
           {!open && <OpenText b={b} />}
           <AnswerForm b={b} send={answers.send} reload={answers.reload} />
@@ -546,6 +547,7 @@ function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[
 }
 
 function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k: string; data: Json; current: boolean; onChanged: () => void; onPlan: () => void; target: string | null; onShown: () => void }) {
+  const cancelled = useContext(CancelledContext);
   const [walking, setWalking] = useState(false);
   // The version after the last answer (the reload may not have arrived yet) and the blocks answered since the design was read.
   // Answers are sent one at a time, each from the version the one before it wrote, so two quick clicks never share a version.
@@ -662,7 +664,7 @@ function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k
               <div className="design-section-head">
                 <h4>{title}</h4>
                 <span className="muted">{(kind === 'open' ? Boolean(q || onlyUpdated) : shown.length !== all.length) ? `${shownCount} of ${count}` : count}</span>
-                {kind === 'open' && current && (
+                {kind === 'open' && current && !cancelled && (
                   <button type="button" className="link answer-walk-open" data-testid="answer-walk-open" aria-expanded={walking} onClick={() => setWalking((v) => !v)}>
                     Answer open decisions
                   </button>
@@ -673,7 +675,7 @@ function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k
                   </button>
                 )}
               </div>
-              {kind === 'open' && current && walking && <AnswerWalk blocks={blocks} answered={answered} send={send} reload={onChanged} onClose={() => setWalking(false)} />}
+              {kind === 'open' && current && !cancelled && walking && <AnswerWalk blocks={blocks} answered={answered} send={send} reload={onChanged} onClose={() => setWalking(false)} />}
               {shown.length === 0 && <p className="muted design-none">No block here matches the filter.</p>}
               {shown.map((b) =>
                 rows ? (
