@@ -663,7 +663,9 @@ export async function reassignStaffIn(conn: Conn, ctx: Ctx, jobId: string, staff
   }
 }
 
-export async function listJobs(ctx: Ctx) {
+/** ids (optional) keeps only those jobs, in SQL; an empty list is no jobs, never all of them. */
+export async function listJobs(ctx: Ctx, ids?: string[]): Promise<(Row & { next_action: string })[]> {
+  if (ids && ids.length === 0) return [];
   const rows = await query(
     ctx.pool,
     `SELECT j.id, j.parent_job_id, j.linear_identifier, j.linear_url, j.source, j.title, j.status, j.control, j.required, j.staff_agent_id,
@@ -673,8 +675,8 @@ export async function listJobs(ctx: Ctx) {
        (SELECT MAX(e.created_at) FROM events e WHERE e.job_id = j.id) AS last_activity,
        (SELECT COUNT(*) FROM assignments a WHERE a.job_id = j.id AND a.kind = 'implement' AND a.status = 'held' AND a.lease_expires_at > ?) AS senior_holds,
        (SELECT COUNT(*) FROM job_splits s WHERE s.job_id = j.id AND s.status = 'pending') AS split_pending
-     FROM jobs j ORDER BY COALESCE(j.parent_job_id, j.id), j.parent_job_id IS NOT NULL, j.created_at, j.linear_identifier`,
-    [ctx.clock.now()],
+     FROM jobs j${ids ? ' WHERE j.id IN (?)' : ''} ORDER BY COALESCE(j.parent_job_id, j.id), j.parent_job_id IS NOT NULL, j.created_at, j.linear_identifier`,
+    ids ? [ctx.clock.now(), ids] : [ctx.clock.now()],
   );
   return rows.map((r) => ({ ...r, next_action: nextAction(r) }));
 }

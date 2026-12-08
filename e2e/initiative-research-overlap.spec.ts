@@ -39,6 +39,7 @@ test('a research job is linked from the Research tab, listed with its version, a
   expect(anon.status).toBe(401);
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-research').click();
   await expect(page.getByTestId('candidate-report')).toContainText(`Research ${job}`);
   await page.getByTestId('link-report').click();
@@ -80,6 +81,7 @@ test('Start shows a file overlap warning with the paths and the job, and Start s
   await mysql(`INSERT INTO code_review_run_deltas (run_id, rules, changed_paths) VALUES ('${run}', '${rules}', '${changed}')`);
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const cardOf = (title: string) => openCard(page, title);
   await (await cardOf('Second change')).getByTestId('card-start').click();

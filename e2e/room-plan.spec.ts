@@ -17,6 +17,7 @@ async function seed(): Promise<string> {
 test('the Design tab lists decisions as rows that open, with an outline and a filter', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-version')).toHaveValue('17');
 
   // The overview is open; a decision shows its title and not its body until it is opened.
@@ -53,6 +54,7 @@ test('the Design tab lists decisions as rows that open, with an outline and a fi
 test('the Plan tab maps the cards by milestone and wave, folds delivered waves and opens a card', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   await expect(page.getByTestId('plan-group')).toHaveCount(2);
   await expect(page.getByTestId('plan-group').first()).toContainText('Milestone A');
@@ -81,7 +83,7 @@ test('the Plan tab maps the cards by milestone and wave, folds delivered waves a
 
 test('the Architect starts as a rail, keeps the chosen width, and opens for a quote and the \\ key', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
-  await page.goto(`/#/initiatives/${key}`);
+  await page.goto(`/#/initiatives/${key}/design`);
   // The fixtures store Side for every test; this one starts with no stored width, as a new browser does.
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
@@ -118,7 +120,7 @@ test('the Architect starts as a rail, keeps the chosen width, and opens for a qu
 
 test('a message that arrives while the Architect is a rail puts a dot on it', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
-  await page.goto(`/#/initiatives/${key}`);
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   await expect(page.getByTestId('architect-rail')).toBeVisible();
@@ -140,6 +142,7 @@ test('at 375 px the Plan tab does not scroll the page sideways', async ({ page, 
   const key = await seed();
   await page.setViewportSize({ width: 375, height: 800 });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   await expect(page.getByTestId('plan-map')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -153,6 +156,7 @@ test('Plan shows no job controls while the current version is still loading afte
   const started = await clientFetch(`${BASE}/api/initiatives/${key}/milestones/B/start`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
   expect(started.ok, await started.clone().text()).toBe(true);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-version')).toHaveValue('18');
   await page.getByTestId('tab-plan').click();
   const card = await openCard(page, "Recalculate in the visitor's browser when an input changes");
@@ -192,6 +196,7 @@ test('a card that waits for a deploy is listed under the card it waits for', asy
   const res = await clientFetch(`${BASE}/api/initiatives`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, title: `Deploy ${key}`, repos: [repo], source: 'e2e', doc }) });
   expect(res.status, await res.clone().text()).toBe(200);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const picked = await openCard(page, 'PDF endpoint');
   await expect(picked.getByTestId('plan-unlocks').locator('button')).toHaveText(['b', 'c']);
@@ -201,6 +206,7 @@ test('a card that waits for a deploy is listed under the card it waits for', asy
 test('on Plan, a selection in a card goal is quoted, and a wave opens with its timing, checkpoint and Quote', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   await openCard(page, "Recalculate in the visitor's browser when an input changes");
   const words = 'A visitor edits an input and sees dependent MathJS and Python outputs update in the browser.';
@@ -241,7 +247,7 @@ test('a rail opened on a chat with history shows no dot until something new arri
   const chat = String(got.initiative.chat_id);
   const post = (text: string) => clientFetch(`${BASE}/api/architect-chats/${chat}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, refs: [] }) });
   expect((await post('Written before the room opened')).ok).toBe(true);
-  await page.goto(`/#/initiatives/${key}`);
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   // The history has loaded (the folded log holds it), and it lights nothing.
@@ -254,6 +260,7 @@ test('a rail opened on a chat with history shows no dot until something new arri
 test('a picked card starts with its own lists: Scope open and the others closed', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   const first = await openCard(page, "Recalculate in the visitor's browser when an input changes");
   await first.locator('[data-testid="card-list"][data-list="scope"] summary').click();
@@ -267,6 +274,7 @@ test('a picked card starts with its own lists: Scope open and the others closed'
 test('while a new design version and its job states load one after the other, Plan shows no job controls', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('live-status')).toHaveAttribute('data-connected', 'true');
   await page.getByTestId('tab-plan').click();
   const card = await openCard(page, "Recalculate in the visitor's browser when an input changes");
@@ -299,7 +307,7 @@ test('opening a folded Architect shows the latest message of a long chat', async
     const res = await clientFetch(`${BASE}/api/architect-chats/${chat}/messages`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, refs: [] }) });
     expect(res.ok, await res.clone().text()).toBe(true);
   }
-  await page.goto(`/#/initiatives/${key}`);
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   // The history loads into the folded log, then the pane opens.
@@ -322,7 +330,7 @@ async function longChat(key: string): Promise<void> {
 test('a Quote that opens a folded Architect scrolls the chat, not the page', async ({ page, consoleErrors: _ }) => {
   const key = await seed();
   await longChat(key);
-  await page.goto(`/#/initiatives/${key}`);
+  await page.goto(`/#/initiatives/${key}/design`);
   await page.evaluate(() => localStorage.setItem('triglav.architect-width', 'rail'));
   await page.reload();
   await expect(page.getByTestId('chat-client')).toHaveCount(6);
@@ -343,6 +351,7 @@ test('on a phone, switching to the Architect shows the latest message of a long 
   await longChat(key);
   await page.setViewportSize({ width: 390, height: 800 });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   // The history loads while the Design pane hides the chat.
   await expect(page.getByTestId('chat-client')).toHaveCount(6);
   await expect(page.getByTestId('architect-pane')).toBeHidden();
@@ -357,6 +366,7 @@ test('a block title with a link has no link inside its row toggle', async ({ pag
   const res = await clientFetch(`${BASE}/api/initiatives`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ key, title: `Links ${key}`, repos: [repo], source: 'e2e', doc }) });
   expect(res.status, await res.clone().text()).toBe(200);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const toggle = page.locator('[data-testid="design-block"][data-id="D1"]').getByTestId('block-toggle');
   await expect(toggle).toContainText('Serve it from the app host with /t/<slug>.');
   await expect(toggle.locator('code')).toHaveText('/t/<slug>');
@@ -401,6 +411,7 @@ async function seedOpen(opens: Array<{ id: string; closed?: string }>): Promise<
 test('the Open decisions count is only the undecided ones, and orange only while any is', async ({ page, consoleErrors: _ }) => {
   const key = await seedOpen([{ id: 'O-a' }, { id: 'O-b' }, { id: 'O-c', closed: 'Decided, see D1.' }]);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const pill = page.locator('[data-testid="outline-link"][data-kind="open"] .pill');
   const head = page.locator('[data-testid="design-section"][data-kind="open"] .design-section-head .muted');
   await expect(pill).toHaveText('2');
@@ -426,6 +437,7 @@ test('the Open decisions count is only the undecided ones, and orange only while
 test('with every open decision decided, the count is 0 and not orange', async ({ page, consoleErrors: _ }) => {
   const key = await seedOpen([{ id: 'O-a', closed: 'Decided, see D1.' }, { id: 'O-b', closed: 'Decided too.' }]);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const pill = page.locator('[data-testid="outline-link"][data-kind="open"] .pill');
   await expect(pill).toHaveText('0');
   await expect(pill).not.toHaveClass(/outline-waiting/);

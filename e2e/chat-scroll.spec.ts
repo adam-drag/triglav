@@ -91,6 +91,7 @@ test('the Client\'s first message in an Architect chat that had none comes into 
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const pane = page.getByTestId('architect-pane');
   await expect(pane).toBeVisible();
   const chatLog = pane.getByTestId('chat-log');

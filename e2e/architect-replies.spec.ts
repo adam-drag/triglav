@@ -29,6 +29,7 @@ async function seed(): Promise<{ key: string; chatId: string }> {
 test('the Architect offers two replies, a click sends the exact text, and the buttons go', async ({ page, consoleErrors: _ }) => {
   const { key, chatId } = await seed();
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const pane = page.getByTestId('architect-pane');
   await expect(pane).toBeVisible();
 
@@ -106,6 +107,7 @@ test('a Triglav wake after the question leaves the buttons in place, and a click
   await architect.call('suggest_replies', { replies: ['Use the app host', 'Use the CDN'] });
   await runnerCall(`/api/runner/chat/${chatId}/events`, { events: [{ type: 'message', role: 'operator', text: 'Which host? Pick one below.' }, { type: 'state', state: 'idle' }] });
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const pane = page.getByTestId('architect-pane');
   await expect(pane.getByTestId('suggested-reply')).toHaveCount(2);
 

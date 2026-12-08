@@ -103,6 +103,7 @@ test('the Architect answers Staff from a decision and from a checked citation, r
   await expect(group.getByTestId('queue-item').filter({ hasText: 'Keep the old column order?' })).toHaveCount(1);
   await expect(page.getByTestId('queue-item').filter({ hasText: 'Keep the old column order?' })).toHaveCount(1);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await expect(page.getByTestId('room-inbox-toggle')).toHaveAttribute('aria-expanded', 'true');
   const decision = page.getByTestId('room-inbox').getByTestId('queue-item').filter({ hasText: 'Keep the old column order?' });
   await decision.locator('summary').click();
@@ -132,6 +133,7 @@ test('the Architect answers Staff from a decision and from a checked citation, r
   await expect(queueReview.getByTestId('initiative-review-toggle')).toHaveAttribute('aria-expanded', 'false');
   await expect(queueReview).not.toContainText('Use export.csv.');
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   const review = page.getByTestId('room-inbox').getByTestId('initiative-review');
   await expect(review.getByTestId('initiative-review-toggle')).toHaveAttribute('aria-expanded', 'false');
   await review.getByTestId('initiative-review-toggle').click();
@@ -142,6 +144,7 @@ test('the Architect answers Staff from a decision and from a checked citation, r
   const resolved = await clientFetch(`${BASE}/api/blockers/${extra.blocker_id}/resolve`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ resolution: 'Use Sheet1.' }) });
   expect(resolved.ok).toBe(true);
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
 
   // 6. Nothing waits on answers to review, so a fresh room starts with the strip closed. Reopen takes the delegated answer
   // back: it becomes an escalation, a decision card with the answer as the Architect's recommendation.

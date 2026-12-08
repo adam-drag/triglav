@@ -50,6 +50,7 @@ test('a deployed gate is checked from the runner answers and turns green, so the
   const cardOf = (title: string) => openCard(page, title);
 
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-plan').click();
   await expect((await cardOf('Release page')).getByTestId('job-state')).toHaveText('Locked');
 
@@ -90,6 +91,7 @@ test('a merged PR is read once and the Architect proposes its follow-up, which t
 
   // The Client sees the revision waiting in History, and confirms its Confirm card in the room's Architect chat.
   await page.goto(`/#/initiatives/${key}`);
+  await page.getByTestId('tab-design').click();
   await page.getByTestId('tab-history').click();
   await expect(page.getByTestId('pending-revision')).toContainText('Add the retry note from the merged PR of card a.');
   // The version before the Confirm is read, so the test does not depend on how many versions the merged check added.
