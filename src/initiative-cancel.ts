@@ -70,6 +70,11 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
     const i = await queryOne(conn, 'SELECT id, `key`, status, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
     if (!i) throw notFound(`Initiative ${key}`);
     if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}, so it cannot be cancelled.`);
+    // Compared before anything is written, as sets of job ids and of starts with no job (subjobs may come and go).
+    const open = await openWork(conn, String(i.id));
+    if (listed && (!sameSet(listed.jobs, open.jobs.map((j) => j.id)) || !sameSet(listed.starts, open.starting.map((x) => x.request_id)))) {
+      throw conflict('The open work changed. Reload and confirm again.');
+    }
     const now = ctx.clock.now();
     // Status first: a wake that a job cancel below would queue sees a project that is not active and does nothing.
     await exec(conn, `UPDATE initiatives SET status = 'archived', cancel_reason = ?, cancelled_at = ?, auto_mode_until = NULL, auto_mode_refusals = 0, architect_wake_pending = NULL, updated_at = ? WHERE id = ?`, [reason, now, now, i.id]);
@@ -94,10 +99,6 @@ export async function cancelInitiative(ctx: Ctx, key: string, rawReason?: string
     // A revision that has no card left to answer it.
     await exec(conn, `UPDATE initiative_revisions SET state = 'expired', decided_at = ? WHERE initiative_id = ? AND state = 'pending'`, [now, i.id]);
 
-    const open = await openWork(conn, String(i.id));
-    if (listed && !sameSet(listed.jobs, open.jobs.map((j) => j.id)) || listed && !sameSet(listed.starts, open.starting.map((x) => x.request_id))) {
-      throw conflict('The open work changed. Reload and confirm again.');
-    }
     for (const j of open.jobs) await cancelJobTreeIn(conn, ctx, j.id, 'client', reason ? `Project cancelled: ${reason}` : 'Project cancelled');
     for (const s of open.starting) await cancelStart(conn, ctx, s.request_id);
 

@@ -381,7 +381,19 @@ export async function decideAction(ctx: Ctx, chatId: string, actionId: string, d
     return { ok: true };
   }
   if (def.host) {
-    await tx(ctx, (conn) => exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', ?, ?)`, [chatId, JSON.stringify({ action_id: actionId, ...def.host!(args) }), ctx.clock.now()]));
+    await tx(ctx, async (conn) => {
+      // A project cancelled since the click: the card is failed (the cancel already did, or does here) and nothing is queued.
+      // The initiative row is locked first, as the cancel locks it, then the card.
+      const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? FOR UPDATE`, [chatId]);
+      const card = await queryOne(conn, `SELECT state FROM chat_actions WHERE id = ? FOR UPDATE`, [actionId]);
+      if (ini && ini.status !== 'active') {
+        if (card?.state === 'running') await exec(conn, `UPDATE chat_actions SET state = 'failed', result = 'The project was cancelled before this ran.' WHERE id = ?`, [actionId]);
+        return;
+      }
+      if (card?.state !== 'running') return;
+      await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', ?, ?)`, [chatId, JSON.stringify({ action_id: actionId, ...def.host!(args) }), ctx.clock.now()]);
+    });
+    await publishAction(ctx, actionId);
     return { ok: true };
   }
   try {

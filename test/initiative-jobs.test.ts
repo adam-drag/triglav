@@ -3728,8 +3728,36 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       );
       expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
       expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [a.job_id])).not.toMatchObject({ status: 'cancelled' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'stop'`, [await chatOf(key)])).toBeFalsy();
+      await expect(cancelInitiative(env.ctx, key, null, { jobs: listed.jobs, starts: [] })).rejects.toThrow(/open work changed/);
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
       expect(await cancelInitiative(env.ctx, key, null, listed)).toMatchObject({ cancelled_jobs: 1, cancelled_starts: 1 });
       expect(d.request_id).toBeTruthy();
+    });
+
+    it('refuses a Confirm that lands after the cancel without queueing its host command, and refuses Architect writes but not reads', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      const id = newId('act');
+      const args = JSON.stringify({ job_id: 'job_x', pr_url: 'https://github.com/owner/app/pull/12' });
+      await exec(env.ctx.pool, `INSERT INTO chat_actions (id, chat_id, kind, args, summary, reason, state, auto, created_at) VALUES (?, ?, 'mark_pr_ready', ?, 'Ready.', NULL, 'pending', 0, ?)`, [id, chat, args, env.clock.now()]);
+      const ini = await initiativeByKey(env.ctx.pool, key);
+      const server = buildArchitectServer(env.ctx, chat, ini.id);
+      const [x, y] = InMemoryTransport.createLinkedPair();
+      await server.connect(x);
+      const client = new Client({ name: 'test', version: '1' });
+      await client.connect(y);
+      // The project is archived between the card being placed and the Client's click (the cancel's own expiry is tested elsewhere).
+      await exec(env.ctx.pool, `UPDATE initiatives SET status = 'archived' WHERE id = ?`, [ini.id]);
+      await decideAction(env.ctx, chat, id, 'confirm');
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chat_actions WHERE id = ?', [id])).toMatchObject({ state: 'failed' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host'`, [chat])).toBeFalsy();
+      const write: any = await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } });
+      expect(write.isError).toBe(true);
+      expect(write.content[0].text).toMatch(/nothing can be written/);
+      expect((await client.callTool({ name: 'get_initiative', arguments: {} }) as any).isError).toBeFalsy();
+      await exec(env.ctx.pool, `UPDATE initiatives SET status = 'active' WHERE id = ?`, [ini.id]);
+      expect(((await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } })) as any).isError).toBeFalsy();
     });
 
     it('fails a running action and drops its host command, so its result never restarts the stopped Architect, and takes no new card', async () => {
@@ -3845,7 +3873,7 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
         expect(await statusOf(key)).toBe('active');
         const client = asClient(app, await loginCookie(app));
         expect((await client.inject({ method: 'GET', url: `/api/initiatives/${key}/cancel-preview` })).json()).toMatchObject({ jobs: [], starting: [] });
-        expect((await client.inject({ method: 'POST', url: `/api/initiatives/${key}/cancel`, payload: { reason: 'Done here' } })).json()).toMatchObject({ status: 'archived' });
+        expect((await client.inject({ method: 'POST', url: `/api/initiatives/${key}/cancel`, payload: { reason: 'Done here', jobs: [], starts: [] } })).json()).toMatchObject({ status: 'archived' });
         expect((await client.inject({ method: 'GET', url: `/api/initiatives/${key}` })).json().initiative).toMatchObject({ status: 'archived', cancel_reason: 'Done here' });
         expect((await client.inject({ method: 'POST', url: `/api/initiatives/${key}/restore`, payload: {} })).json()).toMatchObject({ status: 'active' });
       } finally {

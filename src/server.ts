@@ -90,8 +90,8 @@ function safeEqual(a: string, b: string): boolean {
  * - usage/claude: the Client's Claude status line posts plan usage without a key. A caller can only fake those numbers.
  * - login and logout: they make and end the session.
  */
-const includeCancelled = (req: FastifyRequest) => (req.query as { include_cancelled?: string }).include_cancelled === '1';
 const OPEN_API_ROUTES = new Set(['/api/health', '/api/hooks/stop', '/api/usage/claude', '/api/login', '/api/logout']);
+const includeCancelled = (req: FastifyRequest) => (req.query as { include_cancelled?: string }).include_cancelled === '1';
 
 /** The open routes the public dashboard listener keeps. The stop hook and the status line usage are for this machine only. */
 const PUBLIC_OPEN_ROUTES = new Set(['/api/health', '/api/login', '/api/logout']);
@@ -610,8 +610,8 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // PUBLIC_OPEN_ROUTES, and no MCP, Architect or Operator tool reaches them.
   app.get('/api/initiatives/:key/cancel-preview', async (req) => cancelPreview(ctx, keyParam(req)));
   app.post('/api/initiatives/:key/cancel', async (req) => {
-    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(200).optional(), starts: z.array(z.string().max(64)).max(200).optional() }).strict().parse(req.body ?? {});
-    return cancelInitiative(ctx, keyParam(req), b.reason, b.jobs || b.starts ? { jobs: b.jobs ?? [], starts: b.starts ?? [] } : undefined);
+    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(200), starts: z.array(z.string().max(64)).max(200) }).strict().parse(req.body ?? {});
+    return cancelInitiative(ctx, keyParam(req), b.reason, { jobs: b.jobs, starts: b.starts });
   });
   app.post('/api/initiatives/:key/restore', async (req) => restoreInitiative(ctx, keyParam(req)));
   app.post('/api/initiatives', { bodyLimit: 5_000_000 }, async (req) => importInitiative(ctx, req.body));

@@ -5,7 +5,7 @@ import type { Ctx } from './context.ts';
 import { tx } from './context.ts';
 import { exec, query, queryOne, type Conn } from './db.ts';
 import { BLOCK_KINDS, OpsSchema } from './design.ts';
-import { AppError, forbidden, invalid } from './lib.ts';
+import { AppError, conflict, forbidden, invalid } from './lib.ts';
 import { describeStoredRevision, initiativeById, storeRevision, versionOf } from './initiatives.ts';
 import { announceAction, ARCHITECT_ACTIONS, placeAction, runAutoAction, runAutoStart } from './operator-actions.ts';
 import { assertNoOpenPrReady, prReadyTarget } from './architect-pr-ready.ts';
@@ -61,6 +61,11 @@ export function buildArchitectServer(ctx: Ctx, chatId: string, initiativeId: str
   const tool = <S extends z.ZodRawShape>(name: string, description: string, inputSchema: S, run: (args: z.infer<z.ZodObject<S>>) => Promise<unknown>, annotations: ToolAnnotations = READ) =>
     server.registerTool(name, { description, inputSchema, annotations }, (async (args: z.infer<z.ZodObject<S>>) => {
       try {
+        // A cancelled project's Architect may still read, but every write is refused (its process is stopped; a call already in flight ends here).
+        if (annotations.readOnlyHint === false) {
+          const i = await initiativeById(ctx.pool, initiativeId);
+          if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}, so nothing can be written. Reads still work.`);
+        }
         return reply(await run(args));
       } catch (error) {
         return failure(error);
