@@ -43,7 +43,7 @@ import { feed } from './feed.ts';
 import { initiativeOverview } from './initiative-overview.ts';
 import { initiativeInbox } from './initiative-inbox.ts';
 import { initiativeSummaries } from './initiative-summary.ts';
-import { cancelInitiative, cancelPreview, MAX_CANCEL_REASON, restoreInitiative } from './initiative-cancel.ts';
+import { cancelInitiative, cancelPreview, MAX_CANCEL_REASON, MAX_LISTED, restoreInitiative } from './initiative-cancel.ts';
 import { acceptEscalation, answersOfInitiative, autoDecisionsOf, approveAnswer, recordQuoteOutput, reopenAnswer, undoDecision } from './architect-answers.ts';
 import { autoModeOf, setAutoMode } from './architect-auto.ts';
 import { decideAction, expireHostActions, finishHostAction } from './operator-actions.ts';
@@ -610,7 +610,7 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // PUBLIC_OPEN_ROUTES, and no MCP, Architect or Operator tool reaches them.
   app.get('/api/initiatives/:key/cancel-preview', async (req) => cancelPreview(ctx, keyParam(req)));
   app.post('/api/initiatives/:key/cancel', async (req) => {
-    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(200), starts: z.array(z.string().max(64)).max(200) }).strict().parse(req.body ?? {});
+    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(MAX_LISTED), starts: z.array(z.string().max(64)).max(MAX_LISTED) }).strict().parse(req.body ?? {});
     return cancelInitiative(ctx, keyParam(req), b.reason, { jobs: b.jobs, starts: b.starts });
   });
   app.post('/api/initiatives/:key/restore', async (req) => restoreInitiative(ctx, keyParam(req)));

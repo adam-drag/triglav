@@ -14,6 +14,8 @@ import { publish, publishReplies } from './chat-queue.ts';
  */
 
 export const MAX_CANCEL_REASON = 500;
+/** What the confirm may list: above the 600 blocks a design allows, so the list the preview returns is always accepted. */
+export const MAX_LISTED = 1000;
 const CLOSED = ['done', 'cancelled'];
 const OPEN_REQUEST = ['queued', 'started'];
 
@@ -36,9 +38,14 @@ async function openWork(conn: Conn, initiativeId: string): Promise<Open> {
       continue;
     }
     const j = await queryOne(conn, 'SELECT id, linear_identifier, title, status FROM jobs WHERE id = ?', [r.job_id]);
-    if (!j || CLOSED.includes(String(j.status))) continue;
-    const subs = await query(conn, 'SELECT id, linear_identifier, title, status FROM jobs WHERE parent_job_id = ? ORDER BY created_at', [j.id]);
-    out.jobs.push({ ...subJobOf(j), card_key: s.card_key, subjobs: subs.filter((c) => !CLOSED.includes(String(c.status))).map(subJobOf) });
+    if (!j) continue;
+    const subs = (await query(conn, 'SELECT id, linear_identifier, title, status FROM jobs WHERE parent_job_id = ? ORDER BY created_at', [j.id])).filter((c) => !CLOSED.includes(String(c.status)));
+    if (CLOSED.includes(String(j.status))) {
+      // A closed parent (a cancelled split) can still have a subjob that was reopened for delivery: each is its own entry.
+      for (const c of subs) out.jobs.push({ ...subJobOf(c), card_key: s.card_key, subjobs: [] });
+      continue;
+    }
+    out.jobs.push({ ...subJobOf(j), card_key: s.card_key, subjobs: subs.map(subJobOf) });
   }
   return out;
 }

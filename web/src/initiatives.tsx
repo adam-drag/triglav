@@ -1361,7 +1361,7 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
               Dismiss
             </button>
           )}
-          {dismissing && (
+          {dismissing && !cancelled && (
             <form
               data-testid="job-dismiss-form"
               onSubmit={(e) => {
@@ -1406,7 +1406,7 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
                   Mark met
                 </button>
               )}
-              {markKey === g.key && (
+              {markKey === g.key && !cancelled && (
                 <form
                   className="gate-mark-form"
                   data-testid="gate-mark-form"
@@ -1448,7 +1448,7 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
           Start
         </button>
       )}
-      {preview && (
+      {preview && !cancelled && (
         <div className="start-confirm" data-testid="start-confirm">
           {preview.warning && <p className="warn-note">{preview.warning}</p>}
           <OverlapNote overlap={preview.overlap} />

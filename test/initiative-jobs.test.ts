@@ -3761,6 +3761,15 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       expect(((await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } })) as any).isError).toBeFalsy();
     });
 
+    it('lists and cancels an open subjob whose parent is already cancelled (a split reopened for delivery)', async () => {
+      const { key, a, sub } = await busyRoom();
+      await exec(env.ctx.pool, `UPDATE jobs SET status = 'cancelled' WHERE id = ?`, [a.job_id]);
+      const p = await cancelPreview(env.ctx, key);
+      expect(p.jobs.map((j) => j.id)).toEqual([sub]);
+      await cancelInitiative(env.ctx, key, null, { jobs: [sub], starts: p.starting.map((x) => x.request_id) });
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [sub])).toMatchObject({ status: 'cancelled' });
+    });
+
     it('refuses an auto-mode host action for a cancelled project and queues nothing', async () => {
       const key = await room();
       const chat = await chatOf(key);
