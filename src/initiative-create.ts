@@ -283,6 +283,7 @@ export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github:
     if (!at) throw notFound(`Repository ${slug} of initiative ${key}`);
     const changed = (at.github ?? null) !== next;
     if (changed) {
+      await refuseWhileChecking(conn, String(r.id), at, 'its GitHub repository');
       const before = at.github ?? null;
       if (next === null) delete at.github;
       else at.github = next;
@@ -406,7 +407,7 @@ export async function setRepoBase(ctx: Ctx, key: string, slug: string, base: str
     if (next === at.base) return { ok: true, slug, base: next, changed: false };
     const jobs = await liveCardJobs(conn, String(r.id), at.path);
     if (jobs.length) throw conflict(`A job of this project is running in repository ${slug}, so its base branch cannot change now. Change it when the job is done.`);
-    if (await deployedCheckRunning(conn, String(r.id), at)) throw conflict(`A deployed check of repository ${slug} is running or waiting to run, so its base branch cannot change now. Try again in a minute.`);
+    await refuseWhileChecking(conn, String(r.id), at, 'its base branch');
     const before = at.base;
     at.base = next;
     await saveRepos(conn, ctx, r, repos);
@@ -414,6 +415,11 @@ export async function setRepoBase(ctx: Ctx, key: string, slug: string, base: str
     await repoChanged(conn, ctx, r, `Repository ${slug}: the base branch changed from ${before} to ${next}.`);
     return { ok: true, slug, base: next, changed: true };
   });
+}
+
+/** A deployed check reads the base, the deploy settings and the GitHub slug when it is picked and again when its output is judged. */
+async function refuseWhileChecking(conn: Conn, initiativeId: string, repo: Repo, what: string) {
+  if (await deployedCheckRunning(conn, initiativeId, repo)) throw conflict(`A deployed check of repository ${repo.slug} is running or waiting to run, so ${what} cannot change now. Try again in a minute.`);
 }
 
 /** A deployed gate check of this project in this repository that is queued or running (its launch has not finished). */
@@ -439,6 +445,8 @@ export async function setRepoDeploy(ctx: Ctx, key: string, slug: string, raw: un
     const pick = (v: string | undefined) => (v?.trim() ? v.trim() : undefined);
     next = { workflow: d.workflow.trim(), job: pick(d.job), step: pick(d.step), note: pick(d.note) };
     if (!WORKFLOW_FILE.test(next.workflow)) throw invalid('The workflow must be a workflow file name such as deploy.yml.');
+    // deploySource never checks a deployed gate whose repository has no job, so settings without one would do nothing.
+    if (!next.job) throw invalid('Give the job to check as well: a deployed check needs the workflow and the job.');
     assertNoSecrets(next.workflow, next.job, next.step, next.note);
     for (const k of ['job', 'step', 'note'] as const) if (next[k] === undefined) delete next[k];
   }
@@ -448,6 +456,7 @@ export async function setRepoDeploy(ctx: Ctx, key: string, slug: string, raw: un
     const at = repoIn(repos, slug, key);
     const before = at.deploy ?? null;
     if (stable(before) === stable(next)) return { ok: true, slug, deploy: next, changed: false };
+    await refuseWhileChecking(conn, String(r.id), at, 'its deploy settings');
     if (next === null) delete at.deploy;
     else at.deploy = next;
     checkedRepo(at, `Repository ${slug}`);
@@ -471,13 +480,20 @@ export async function addRepo(ctx: Ctx, key: string, raw: unknown, home: string 
     const repos = parseJson<Repo[]>(r.repos);
     if (repos.length >= MAX_REPOS) throw conflict(`A project has at most ${MAX_REPOS} repositories.`);
     const removed = (await query(conn, `SELECT DISTINCT repo_slug FROM initiative_settings_log WHERE initiative_id = ? AND field = 'repo_removed'`, [r.id])).map((x) => String(x.repo_slug));
-    const [added] = reposOf([{ path: input.path, base: input.base, github: input.github ?? undefined }], home, [...repos.map((x) => x.slug), ...removed]);
-    if (repos.some((x) => x.path === added!.path)) throw conflict('This project already has a repository at that path.');
-    repos.push(added!);
+    let added: Repo;
+    try {
+      [added] = reposOf([{ path: input.path, base: input.base, github: input.github ?? undefined }], home, [...repos.map((x) => x.slug), ...removed]) as [Repo];
+    } catch (e) {
+      // reposOf names a position; there is one row here, so say which repository it means.
+      if (e instanceof AppError) throw invalid(e.message.replace(/^Repository 1: /, 'The new repository: '));
+      throw e;
+    }
+    if (repos.some((x) => x.path === added.path)) throw conflict('This project already has a repository at that path.');
+    repos.push(added);
     await saveRepos(conn, ctx, r, repos);
-    await logChange(conn, ctx, String(r.id), 'repo_added', added!.slug, null, added);
-    await repoChanged(conn, ctx, r, `Repository ${added!.slug} was added (path ${added!.path}, base ${added!.base}).`);
-    return { ok: true, repo: added!, changed: true };
+    await logChange(conn, ctx, String(r.id), 'repo_added', added.slug, null, added);
+    await repoChanged(conn, ctx, r, `Repository ${added.slug} was added (path ${added.path}, base ${added.base}).`);
+    return { ok: true, repo: added, changed: true };
   });
 }
 

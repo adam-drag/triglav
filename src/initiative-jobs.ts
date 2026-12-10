@@ -823,6 +823,9 @@ export async function queueGateChecks(ctx: Ctx) {
     const rowId = String(row?.id ?? newId('gat'));
     let queued = false;
     await tx(ctx, async (conn) => {
+      // The initiative row first, as a settings change takes it: a base, GitHub or deploy change is refused while a deployed
+      // check is queued, so the check must not be queued between that test and the write.
+      await queryOne(conn, 'SELECT id FROM initiatives WHERE id = ? FOR UPDATE', [initiative.id]);
       const again = await queryOne(conn, 'SELECT met_at, checked_at FROM initiative_gates WHERE id = ? FOR UPDATE', [rowId]);
       if (again?.met_at || recentlyChecked(again?.checked_at, now)) return;
       const pending = await queryOne(conn, `SELECT id FROM launches WHERE kind = 'gate_check' AND run_id = ? AND finished_at IS NULL`, [rowId]);

@@ -193,7 +193,7 @@ function RepoSettings({ k, repo, put }: { k: string; repo: Json; put: (path: str
         saved="Saved. Leave the workflow empty to clear the deploy settings."
       >
         {field('workflow', 'Deploy workflow file (for example deploy.yml)')}
-        {field('job', 'Deploy job (optional)')}
+        {field('job', 'Deploy job (a deployed check needs it)')}
         {field('step', 'Deploy step (optional)')}
         {field('note', 'Deploy note (optional)')}
       </SettingForm>

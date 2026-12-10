@@ -196,6 +196,9 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       // The gate is on the lib repository and its launch runs in card b's repository: both are held.
       expect(await refusal(setRepoBase(env.ctx, key, 'lib', 'develop'))).toMatch(/deployed check/);
       expect(await refusal(setRepoBase(env.ctx, key, 'app', 'develop'))).toMatch(/deployed check/);
+      // The deploy settings and the GitHub slug are read by the check too.
+      expect(await refusal(setRepoDeploy(env.ctx, key, 'lib', { workflow: 'd.yml', job: 'ship' }))).toMatch(/deployed check/);
+      expect(await refusal(setRepoGithub(env.ctx, key, 'app', 'owner/other'))).toMatch(/deployed check/);
       expect(await setRepoBase(env.ctx, key, 'spare', 'develop')).toMatchObject({ changed: true });
       await exec(env.ctx.pool, `UPDATE launches SET finished_at = ? WHERE id = 'lch_settings_test'`, [env.clock.now()]);
       expect(await setRepoBase(env.ctx, key, 'lib', 'develop')).toMatchObject({ changed: true });
@@ -220,9 +223,10 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
     it('refuses a workflow that is not a workflow file name, a long field, an unknown field and a secret', async () => {
       const key = await room();
       for (const workflow of ['deploy', '-deploy.yml', 'a/b.yml', '../x.yml', '']) expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow })), workflow).toMatch(/workflow file name/);
+      expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow: 'deploy.yml' }))).toMatch(/needs the workflow and the job/);
       expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow: 'deploy.yml', job: 'x'.repeat(201) }))).toMatch(/not valid/);
       expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow: 'deploy.yml', extra: 1 }))).toMatch(/not valid/);
-      expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow: 'deploy.yml', note: 'key ghp_abcdefghijklmnopqrstuvwxyz0123456789' }))).toBeTruthy();
+      expect(await refusal(setRepoDeploy(env.ctx, key, 'app', { workflow: 'deploy.yml', job: 'ship', note: 'key ghp_abcdefghijklmnopqrstuvwxyz0123456789' }))).toBeTruthy();
       expect(await logOf(key)).toHaveLength(0);
     });
   });
@@ -249,7 +253,7 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/x/../../etc`, base: 'main' }, HOME))).toMatch(/\.\./);
       expect(await refusal(addRepo(env.ctx, key, { path: 'relative', base: 'main' }, HOME))).toMatch(/absolute/);
       expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/app/`, base: 'main' }, HOME))).toMatch(/already has a repository at that path/);
-      expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/new`, base: '--x' }, HOME))).toMatch(/Repository 1/);
+      expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/new`, base: '--x' }, HOME))).toMatch(/^The new repository: /);
       expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/new`, base: 'main', github: 'not a slug' }, HOME))).toMatch(/owner\/name/);
       expect(await refusal(addRepo(env.ctx, key, { path: `${HOME}/new`, base: 'main', slug: 'x' }, HOME))).toBeTruthy();
       expect(await logOf(key)).toHaveLength(0);
@@ -316,7 +320,7 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       await setTitle(env.ctx, key, 'Renamed');
       await setCap(env.ctx, key, 4);
       await setRepoBase(env.ctx, key, 'spare', 'trunk');
-      await setRepoDeploy(env.ctx, key, 'spare', { workflow: 'd.yml' });
+      await setRepoDeploy(env.ctx, key, 'spare', { workflow: 'd.yml', job: 'ship' });
       await addRepo(env.ctx, key, { path: `${HOME}/fresh`, base: 'main' }, HOME);
       await removeRepo(env.ctx, key, 'spare');
       expect(await versions(key)).toBe(1);
@@ -335,7 +339,7 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
         ['title', () => setTitle(env.ctx, key, 'New')],
         ['cap', () => setCap(env.ctx, key, 2)],
         ['base', () => setRepoBase(env.ctx, key, 'app', 'develop')],
-        ['deploy', () => setRepoDeploy(env.ctx, key, 'app', { workflow: 'd.yml' })],
+        ['deploy', () => setRepoDeploy(env.ctx, key, 'app', { workflow: 'd.yml', job: 'ship' })],
         ['add', () => addRepo(env.ctx, key, { path: `${HOME}/z`, base: 'main' }, HOME)],
         ['remove', () => removeRepo(env.ctx, key, 'spare')],
         ['github', () => setRepoGithub(env.ctx, key, 'app', 'owner/other')],
@@ -356,7 +360,7 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
         ['PUT', `/api/initiatives/${key}/title`, { title: 'Via route' }],
         ['PUT', `/api/initiatives/${key}/cap`, { cap: 5 }],
         ['PUT', `/api/initiatives/${key}/repos/app/base`, { base: 'trunk' }],
-        ['PUT', `/api/initiatives/${key}/repos/lib/deploy`, { deploy: { workflow: 'deploy.yml' } }],
+        ['PUT', `/api/initiatives/${key}/repos/lib/deploy`, { deploy: { workflow: 'deploy.yml', job: 'ship' } }],
         ['POST', `/api/initiatives/${key}/repos`, { path: `${HOME}/viaroute`, base: 'main' }],
         ['DELETE', `/api/initiatives/${key}/repos/spare`, undefined],
       ];
@@ -367,6 +371,10 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
         }
       }
       expect(await logOf(key)).toHaveLength(0);
+      // A deploy body without the key is refused, never read as "clear".
+      const noKey = await asClient(app, cookie).inject({ method: 'PUT', url: `/api/initiatives/${key}/repos/lib/deploy`, payload: {} });
+      expect(noKey.statusCode).toBe(400);
+      expect(noKey.json().message).toMatch(/Give the deploy settings, or null to clear them/);
       for (const [method, url, payload] of calls) {
         const res = await asClient(app, cookie).inject({ method: method as 'PUT', url, payload: payload as object });
         expect(res.statusCode, `${method} ${url} ${res.body}`).toBe(200);

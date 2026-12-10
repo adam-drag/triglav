@@ -52,6 +52,7 @@ test('the Settings panel edits the title, limit and repositories, logs each chan
   await expect(app.getByTestId('repo-deploy-error')).toHaveText('The workflow must be a workflow file name such as deploy.yml.');
   expect(consoleErrors.splice(0).every((e) => /status of 400/.test(e))).toBe(true);
   await app.getByTestId('repo-deploy-workflow').fill('deploy.yml');
+  await app.getByTestId('repo-deploy-job').fill('ship');
   await app.getByTestId('repo-deploy-save').click();
   await expect(app.getByTestId('repo-deploy-saved')).toBeVisible();
 

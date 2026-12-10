@@ -631,7 +631,7 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.put('/api/initiatives/:key/title', async (req) => setTitle(ctx, keyParam(req), z.object({ title: z.string().max(1000) }).strict().parse(req.body).title));
   app.put('/api/initiatives/:key/cap', async (req) => setCap(ctx, keyParam(req), z.object({ cap: z.number() }).strict().parse(req.body).cap));
   app.put('/api/initiatives/:key/repos/:slug/base', async (req) => setRepoBase(ctx, keyParam(req), slugParam(req), z.object({ base: z.string().max(200) }).strict().parse(req.body).base));
-  app.put('/api/initiatives/:key/repos/:slug/deploy', async (req) => setRepoDeploy(ctx, keyParam(req), slugParam(req), z.object({ deploy: z.unknown() }).strict().parse(req.body).deploy ?? null));
+  app.put('/api/initiatives/:key/repos/:slug/deploy', async (req) => setRepoDeploy(ctx, keyParam(req), slugParam(req), z.object({ deploy: z.unknown().refine((v) => v !== undefined, 'Give the deploy settings, or null to clear them.') }).strict().parse(req.body).deploy));
   app.post('/api/initiatives/:key/repos', async (req) => addRepo(ctx, keyParam(req), req.body));
   app.delete('/api/initiatives/:key/repos/:slug', async (req) => removeRepo(ctx, keyParam(req), slugParam(req)));
   // The initiative's Figma link: set, changed or cleared (null or "") by the Client. A setting, not a design version.
