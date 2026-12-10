@@ -92,7 +92,7 @@ export async function loadFacts(conn: Conn, initiativeId: string): Promise<Facts
  * The implementation jobs that this initiative's live card starts made on one repository, and that are not done or
  * cancelled. A start whose request has no job yet has no changed paths, so it is not listed (the preview says so).
  */
-async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<{ job_id: string; card_key: string | null }[]> {
+export async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<{ job_id: string; card_key: string | null }[]> {
   const starts = [...(await latestStarts(conn, initiativeId)).values()];
   if (!starts.length) return [];
   const cardOf = new Map(starts.map((s) => [s.request_id, s.card_key]));

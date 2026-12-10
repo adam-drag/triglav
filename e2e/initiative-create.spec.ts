@@ -47,7 +47,7 @@ test('a New initiative draft is kept when the Client switches to another kind an
 });
 
 // A new project asks its Architect to draft the design: the request is the first message of the chat, and the room says the
-// Architect is drafting. The GitHub repository is set at creation and can be changed in the Repositories panel.
+// Architect is drafting. The GitHub repository is set at creation and can be changed in the Settings panel.
 test('a new project shows the first message to the Architect, and its GitHub repository can be changed in the room', async ({ page, consoleErrors }) => {
   // The Architect pane is folded to its rail: the drafting note must still be seen.
   await page.addInitScript(() => localStorage.setItem('triglav.architect-width', 'rail'));
@@ -64,11 +64,11 @@ test('a new project shows the first message to the Architect, and its GitHub rep
 
   await page.getByTestId('architect-open').click();
   await expect(page.getByTestId('chat-client').first()).toContainText('Draft the design of this initiative from T-brief.');
-  await page.getByTestId('repos-open').click();
+  await page.getByTestId('settings-open').click();
   await expect(page.getByTestId('repo-settings-github')).toHaveValue('acme/app');
   await page.getByTestId('repo-settings-github').fill('acme/other');
   await page.getByTestId('repo-settings-save').click();
-  await expect(page.getByTestId('repo-settings-saved')).toHaveText('Saved. The Architect uses it from its next start. If it is running now, your next message restarts it.');
+  await expect(page.getByTestId('repo-settings-saved')).toHaveText('Saved. The Architect uses a change of repositories from its next start. If it is running now, your next message restarts it.');
   // A bad value is refused by the server with a plain message that does not repeat it.
   await page.getByTestId('repo-settings-github').fill('not a slug');
   await page.getByTestId('repo-settings-save').click();
@@ -79,7 +79,7 @@ test('a new project shows the first message to the Architect, and its GitHub rep
   await page.getByTestId('repo-settings-save').click();
   await expect(page.getByTestId('repo-settings-saved')).toBeVisible();
   await page.reload();
-  await page.getByTestId('repos-open').click();
+  await page.getByTestId('settings-open').click();
   await expect(page.getByTestId('repo-settings-github')).toHaveValue('');
 });
 

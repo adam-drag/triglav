@@ -856,3 +856,10 @@ tr.clickable { cursor: pointer; }
 .cancel-confirm { flex-basis: 100%; margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel); }
 .cancel-confirm ul { margin: 4px 0 8px 18px; }
 .show-cancelled { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; }
+
+/* The room's Settings panel: each setting is a small form with its own Save and its own note. */
+.repos-panel { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; background: var(--panel); }
+.repos-panel h4 { margin: 12px 0 4px; }
+.repo-settings { border-top: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
+.setting-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 6px 0; }
+.setting-form .muted, .setting-form .field-error { flex-basis: 100%; margin: 0; }

@@ -91,52 +91,143 @@ function DraftBanner({ k, chat }: { k: string; chat: ChatSummary }) {
   return null;
 }
 
-/** Each repository of the initiative: slug, path and base read-only, and the GitHub slug the Client can set, change or clear. */
-function ReposPanel({ k, repos, onSaved }: { k: string; repos: Json[]; onSaved: () => void }) {
+const REPO_NOTE = 'The Architect uses a change of repositories from its next start. If it is running now, your next message restarts it.';
+
+/** One small form of the Settings panel: it saves with its own request, and shows its own saved note or refusal. */
+function SettingForm({ id, run, saved, children, label, danger = false }: { id: string; run: () => Promise<unknown>; saved: string; children: ReactNode; label?: string; danger?: boolean }) {
+  const act = useAction();
+  const cancelled = useContext(CancelledContext);
+  const [done, setDone] = useState(false);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setDone(false);
+    if (await act.run(run)) setDone(true);
+  };
   return (
-    <section className="repos-panel" data-testid="repos-panel" aria-label="Repositories">
-      <h3>Repositories</h3>
-      <p className="muted">The GitHub repository is what the Architect reads pull requests and checks from. The slug, path and base branch cannot be changed here.</p>
+    <form className="setting-form" data-testid={id} noValidate onSubmit={save} onChange={() => setDone(false)}>
+      {children}
+      <button className={danger ? 'danger' : undefined} data-testid={`${id}-save`} disabled={act.busy || cancelled}>
+        {act.busy ? 'Saving...' : (label ?? 'Save')}
+      </button>
+      {done && (
+        <p className="muted" role="status" data-testid={`${id}-saved`}>
+          {saved}
+        </p>
+      )}
+      {act.error && <p className="field-error" data-testid={`${id}-error`}>{act.error}</p>}
+    </form>
+  );
+}
+
+/**
+ * The room's Settings (card project-settings, D14): the title, the limit of running cards and each repository. Every change is
+ * its own request, is written to the settings log (History) and is never a design version. The panel is not shown in a cancelled room.
+ */
+function SettingsPanel({ k, title, cap, repos, onSaved }: { k: string; title: string; cap: number; repos: Json[]; onSaved: () => void }) {
+  const [titleValue, setTitleValue] = useState(title);
+  const [capValue, setCapValue] = useState(String(cap));
+  const put = (path: string, body: unknown, method = 'PUT') => async () => {
+    await post(`/api/initiatives/${k}${path}`, body, method);
+    onSaved();
+  };
+  return (
+    <section className="repos-panel" data-testid="settings-panel" aria-label="Settings">
+      <h3>Settings</h3>
+      <p className="muted">The key and the address of this room do not change. Changes here are not design versions: History lists each one.</p>
+      <SettingForm id="setting-title" run={put('/title', { title: titleValue })} saved="Saved.">
+        <label className="field-label">
+          Title
+          <input data-testid="setting-title-input" value={titleValue} maxLength={300} onChange={(e) => setTitleValue(e.target.value)} />
+        </label>
+      </SettingForm>
+      <SettingForm id="setting-cap" run={put('/cap', { cap: Number(capValue) })} saved="Saved. The Plan tab counts running cards against the new limit.">
+        <label className="field-label">
+          Limit of running cards (1 to 10)
+          <input data-testid="setting-cap-input" type="number" min={1} max={10} step={1} value={capValue} onChange={(e) => setCapValue(e.target.value)} />
+        </label>
+      </SettingForm>
+      <h4>Repositories</h4>
+      <p className="muted" data-testid="settings-repo-note">
+        {REPO_NOTE} A new base branch applies to cards started after the change; a job that is running keeps the base it started on. The slug and the path of a repository cannot be changed: add the new folder as a repository instead.
+      </p>
       {repos.map((r) => (
-        <RepoSettings key={r.slug} k={k} repo={r} onSaved={onSaved} />
+        <RepoSettings key={r.slug} k={k} repo={r} put={put} />
       ))}
+      <AddRepo put={put} />
     </section>
   );
 }
 
-function RepoSettings({ k, repo, onSaved }: { k: string; repo: Json; onSaved: () => void }) {
-  const act = useAction();
-  const cancelled = useContext(CancelledContext);
-  const [value, setValue] = useState<string>(repo.github ?? '');
-  const [saved, setSaved] = useState(false);
-  const save = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaved(false);
-    const ok = await act.run(() => post(`/api/initiatives/${k}/repos/${encodeURIComponent(repo.slug)}/github`, { github: value.trim() === '' ? null : value.trim() }, 'PUT'));
-    if (ok) {
-      setSaved(true);
-      onSaved();
-    }
-  };
+function RepoSettings({ k, repo, put }: { k: string; repo: Json; put: (path: string, body: unknown, method?: string) => () => Promise<void> }) {
+  const [github, setGithub] = useState<string>(repo.github ?? '');
+  const [base, setBase] = useState<string>(repo.base);
+  const [deploy, setDeploy] = useState({ workflow: repo.deploy?.workflow ?? '', job: repo.deploy?.job ?? '', step: repo.deploy?.step ?? '', note: repo.deploy?.note ?? '' });
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const at = `/repos/${encodeURIComponent(repo.slug)}`;
+  const field = (name: 'workflow' | 'job' | 'step' | 'note', label: string) => (
+    <label className="field-label">
+      {label}
+      <input data-testid={`repo-deploy-${name}`} value={deploy[name]} onChange={(e) => setDeploy({ ...deploy, [name]: e.target.value })} />
+    </label>
+  );
   return (
-    <form className="repo-settings" data-testid="repo-settings" onSubmit={save}>
+    <div className="repo-settings" data-testid="repo-settings" data-slug={repo.slug}>
       <div>
-        <strong data-testid="repo-settings-slug">{repo.slug}</strong> <span className="muted">{repo.path} on {repo.base}</span>
+        <strong data-testid="repo-settings-slug">{repo.slug}</strong> <span className="muted">{repo.path}</span>
       </div>
+      <SettingForm id="repo-settings" run={put(`${at}/github`, { github: github.trim() === '' ? null : github.trim() })} saved={`Saved. ${REPO_NOTE}`}>
+        <label className="field-label">
+          GitHub repository (optional, owner/name)
+          <input data-testid="repo-settings-github" value={github} placeholder="acme/app" onChange={(e) => setGithub(e.target.value)} />
+        </label>
+      </SettingForm>
+      <SettingForm id="repo-base" run={put(`${at}/base`, { base })} saved={`Saved. ${REPO_NOTE}`}>
+        <label className="field-label">
+          Base branch
+          <input data-testid="repo-base-input" value={base} onChange={(e) => setBase(e.target.value)} />
+        </label>
+      </SettingForm>
+      <SettingForm
+        id="repo-deploy"
+        run={put(`${at}/deploy`, { deploy: deploy.workflow.trim() === '' ? null : { workflow: deploy.workflow, job: deploy.job, step: deploy.step, note: deploy.note } })}
+        saved="Saved. Leave the workflow empty to clear the deploy settings."
+      >
+        {field('workflow', 'Deploy workflow file (for example deploy.yml)')}
+        {field('job', 'Deploy job (optional)')}
+        {field('step', 'Deploy step (optional)')}
+        {field('note', 'Deploy note (optional)')}
+      </SettingForm>
+      {!confirmRemove ? (
+        <button type="button" className="danger" data-testid="repo-remove" onClick={() => setConfirmRemove(true)}>
+          Remove {repo.slug}
+        </button>
+      ) : (
+        <SettingForm id="repo-remove-confirm" run={put(at, {}, 'DELETE')} saved="Removed." label={`Remove ${repo.slug} now`} danger>
+          <p className="muted">The Architect's worktree of this repository stays on disk and is not used from its next start.</p>
+        </SettingForm>
+      )}
+    </div>
+  );
+}
+
+function AddRepo({ put }: { put: (path: string, body: unknown, method?: string) => () => Promise<void> }) {
+  const [form, setForm] = useState({ path: '', base: 'main', github: '' });
+  return (
+    <SettingForm id="repo-add" run={put('/repos', { path: form.path, base: form.base, github: form.github.trim() === '' ? null : form.github.trim() }, 'POST')} saved={`Added. ${REPO_NOTE}`} label="Add repository">
+      <strong>Add a repository</strong>
+      <label className="field-label">
+        Path on this machine
+        <input data-testid="repo-add-path" value={form.path} placeholder="/Users/you/workspace/app" onChange={(e) => setForm({ ...form, path: e.target.value })} />
+      </label>
+      <label className="field-label">
+        Base branch
+        <input data-testid="repo-add-base" value={form.base} onChange={(e) => setForm({ ...form, base: e.target.value })} />
+      </label>
       <label className="field-label">
         GitHub repository (optional, owner/name)
-        <input data-testid="repo-settings-github" disabled={cancelled} value={value} placeholder="acme/app" onChange={(e) => (setValue(e.target.value), setSaved(false))} />
+        <input data-testid="repo-add-github" value={form.github} placeholder="acme/app" onChange={(e) => setForm({ ...form, github: e.target.value })} />
       </label>
-      <button data-testid="repo-settings-save" disabled={act.busy || cancelled}>
-        {act.busy ? 'Saving...' : 'Save'}
-      </button>
-      {saved && (
-        <p className="muted" role="status" data-testid="repo-settings-saved">
-          Saved. The Architect uses it from its next start. If it is running now, your next message restarts it.
-        </p>
-      )}
-      {act.error && <p className="field-error" data-testid="repo-settings-error">{act.error}</p>}
-    </form>
+    </SettingForm>
   );
 }
 
@@ -909,9 +1000,48 @@ function HistoryTab({ data }: { data: Json }) {
           <div className="muted">New text: {g.new_text ?? '(none)'}</div>
         </div>
       ))}
-      {(data.versions as Json[]).map((v) => (
-        <VersionRow key={v.version} k={data.initiative.key} v={v} />
-      ))}
+      {/* A settings change is no version, so its rows sit among the versions by time, newest first. */}
+      {[
+        ...(data.versions as Json[]).map((v) => ({ at: new Date(v.created_at).getTime(), tie: Number(v.version), node: <VersionRow key={`v${v.version}`} k={data.initiative.key} v={v} /> })),
+        ...((data.settings_log ?? []) as Json[]).map((l) => ({ at: new Date(l.created_at).getTime(), tie: Number(l.seq), node: <SettingsLogRow key={`s${l.seq}`} l={l} /> })),
+      ]
+        .sort((a, b) => b.at - a.at || b.tie - a.tie)
+        .map((x) => x.node)}
+    </div>
+  );
+}
+
+const noneOr = (v: unknown) => (v == null || v === '' ? 'none' : String(v));
+const deployText = (d: Json | null) => (d ? [d.workflow, d.job && `job ${d.job}`, d.step && `step ${d.step}`, d.note && `note ${d.note}`].filter(Boolean).join(', ') : 'none');
+
+/** What one settings log row says, in plain words. The values are the Client's own text and are shown as text. */
+function settingsLogText(l: Json): string {
+  const repo = `Repository ${l.repo_slug}`;
+  switch (l.field) {
+    case 'title':
+      return `Title changed from "${l.before}" to "${l.after}".`;
+    case 'cap':
+      return `Limit of running cards changed from ${l.before} to ${l.after}.`;
+    case 'repo_base':
+      return `${repo}: base branch changed from ${l.before} to ${l.after}.`;
+    case 'repo_github':
+      return `${repo}: GitHub repository changed from ${noneOr(l.before)} to ${noneOr(l.after)}.`;
+    case 'repo_deploy':
+      return `${repo}: deploy settings changed from ${deployText(l.before)} to ${deployText(l.after)}.`;
+    case 'repo_added':
+      return `${repo} added: ${l.after?.path}, base ${l.after?.base}, GitHub repository ${noneOr(l.after?.github)}.`;
+    case 'repo_removed':
+      return `${repo} removed: ${l.before?.path}, base ${l.before?.base}.`;
+    default:
+      return `${l.field} changed.`;
+  }
+}
+
+function SettingsLogRow({ l }: { l: Json }) {
+  return (
+    <div className="history-row" data-testid="history-setting" data-field={l.field}>
+      <strong>Setting changed</strong> <span className="muted">{fmt(l.created_at)}</span>
+      <div>{settingsLogText(l)}</div>
     </div>
   );
 }
@@ -2116,7 +2246,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
   const [shown, setShown] = useState<number | null>(null);
   const [nudge, setNudge] = useState(0);
   const [chips, setChips] = useState<Chip[]>([]);
-  const [showRepos, setShowRepos] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showFigma, setShowFigma] = useState(false);
   // A block name clicked in the chat: its tab and the design pane open, and that tab shows the block (DesignTab opens its
   // row, PlanTab picks the card or shows the wave) and clears the target.
@@ -2233,9 +2363,11 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
               <a className="link" data-testid="download-markdown" href={`/api/initiatives/${k}/versions/${data.version.version}/markdown`}>
                 Download as markdown
               </a>
-              <button type="button" data-testid="repos-open" aria-pressed={showRepos} onClick={() => setShowRepos((v) => !v)}>
-                Repositories
-              </button>
+              {!cancelled && (
+                <button type="button" data-testid="settings-open" aria-pressed={showSettings} onClick={() => setShowSettings((v) => !v)}>
+                  Settings
+                </button>
+              )}
               <button type="button" data-testid="figma-open" aria-pressed={showFigma} onClick={() => setShowFigma((v) => !v)}>
                 Figma
               </button>
@@ -2243,7 +2375,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
               {!cancelled && <CancelProject k={k} onChanged={autoChanged} />}
             </div>
             {cancelled && <CancelledBanner k={k} reason={i.cancel_reason ?? null} onChanged={autoChanged} />}
-            {showRepos && <ReposPanel k={k} repos={i.repos} onSaved={reload} />}
+            {showSettings && !cancelled && <SettingsPanel key={i.key} k={k} title={i.title} cap={i.cap} repos={i.repos} onSaved={reload} />}
             {showFigma && <FigmaPanel k={k} figma={i.figma ?? { configured: false, url: null }} onSaved={reload} />}
             {autoView?.on && (
               <p className="auto-banner" data-testid="auto-banner">

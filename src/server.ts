@@ -36,7 +36,7 @@ import { architectImage, ARCHITECT_BODY_LIMIT, decodeImages } from './chat-image
 import { MAX_IMAGES, MAX_IMAGE_B64 } from './image-types.ts';
 import { getInitiative, importInitiative, initiativeByKey, keepGateMet, listInitiatives, revisionView, versionDiff, versionMarkdown } from './initiatives.ts';
 import { setFigma } from './initiative-figma.ts';
-import { createInitiative, createInitiativeFromReport, requestDraft, setRepoGithub } from './initiative-create.ts';
+import { addRepo, createInitiative, createInitiativeFromReport, removeRepo, requestDraft, setCap, setRepoBase, setRepoDeploy, setRepoGithub, setTitle } from './initiative-create.ts';
 import { linkReport, reportsOfInitiative, unlinkReport } from './initiative-reports.ts';
 import { answerOpenBlock, cardJobs, dismissCardChange, markGate, previewStart, recordGateOutput, startCard, startMilestone } from './initiative-jobs.ts';
 import { recordPrOutput } from './architect-wake.ts';
@@ -625,6 +625,15 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.put('/api/initiatives/:key/repos/:slug/github', async (req) =>
     setRepoGithub(ctx, keyParam(req), (req.params as { slug: string }).slug, z.object({ github: z.string().max(200).nullable() }).strict().parse(req.body).github),
   );
+  // The settings of a started project (card project-settings, D14): title, limit and repositories. Each writes one settings log row
+  // and no design version. Client-session routes only: not in OPEN_API_ROUTES or PUBLIC_OPEN_ROUTES, and no agent tool reaches them.
+  const slugParam = (req: FastifyRequest) => (req.params as { slug: string }).slug;
+  app.put('/api/initiatives/:key/title', async (req) => setTitle(ctx, keyParam(req), z.object({ title: z.string().max(1000) }).strict().parse(req.body).title));
+  app.put('/api/initiatives/:key/cap', async (req) => setCap(ctx, keyParam(req), z.object({ cap: z.number() }).strict().parse(req.body).cap));
+  app.put('/api/initiatives/:key/repos/:slug/base', async (req) => setRepoBase(ctx, keyParam(req), slugParam(req), z.object({ base: z.string().max(200) }).strict().parse(req.body).base));
+  app.put('/api/initiatives/:key/repos/:slug/deploy', async (req) => setRepoDeploy(ctx, keyParam(req), slugParam(req), z.object({ deploy: z.unknown() }).strict().parse(req.body).deploy ?? null));
+  app.post('/api/initiatives/:key/repos', async (req) => addRepo(ctx, keyParam(req), req.body));
+  app.delete('/api/initiatives/:key/repos/:slug', async (req) => removeRepo(ctx, keyParam(req), slugParam(req)));
   // The initiative's Figma link: set, changed or cleared (null or "") by the Client. A setting, not a design version.
   app.put('/api/initiatives/:key/figma', async (req) => setFigma(ctx, keyParam(req), z.object({ url: z.string().max(2000).nullable() }).strict().parse(req.body).url));
   app.get('/api/initiatives/:key', async (req) => {
