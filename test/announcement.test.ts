@@ -5,7 +5,8 @@ import { askQuestion, MAX_ANNOUNCEMENTS, openObjections, postMessage } from '../
 import { exec, query, queryOne } from '../src/db.ts';
 import { readEvents, RESEARCHER_WAKE_TYPES, STAFF_WAKE_TYPES } from '../src/events.ts';
 import { createSpawnTicket, generalThreadId, registerJob, updateJob } from '../src/jobs.ts';
-import { createPersona } from '../src/research.ts';
+import { createPersona, dispatchResearch, getItem, startRun } from '../src/research.ts';
+import { nextLaunch } from '../src/telemetry.ts';
 import { createTestCtx, issue, TEST_DB_URL } from './helpers.ts';
 
 describe('announcement wording', () => {
@@ -107,11 +108,21 @@ describe.skipIf(!TEST_DB_URL)('announcements', () => {
     await postMessage(env.ctx, { kind: 'agent', agent: senior }, { jobId, type: 'discussion', body: 'Hi', mentions: [p.agent_id] });
     const items = await query(env.ctx.pool, `SELECT kind FROM research_inbox WHERE job_id = ? AND persona_id = ? ORDER BY kind`, [jobId, p.id]);
     expect(items.map((i) => i.kind)).toEqual(['announcement', 'mention']);
-    // A Client request for the persona's view on the thread gets its own message id; the announcement item has none.
-    await postMessage(env.ctx, { kind: 'client' }, { jobId, type: 'discussion', body: 'View?', mentions: [p.agent_id] });
-    const inbox = await query(env.ctx.pool, `SELECT id, kind FROM research_inbox WHERE job_id = ? AND persona_id = ?`, [jobId, p.id]);
-    expect(inbox.find((i) => i.kind === 'announcement')).toBeTruthy();
-    expect(inbox.find((i) => i.kind === 'view_request')).toBeTruthy();
+    // The Client asks for the persona's view, then a second announcement merges into the announcement item and moves its event
+    // past the Client's mention: only the view_request item names the Client's message to answer.
+    const asked = await postMessage(env.ctx, { kind: 'client' }, { jobId, type: 'discussion', body: 'View?', mentions: [p.agent_id] });
+    await announce(senior, jobId, { announcementKind: 'decision', body: 'Second choice.' });
+    env.clock.advance(150);
+    await dispatchResearch(env.ctx);
+    const launch: any = await nextLaunch(env.ctx);
+    expect(launch?.kind).toBe('research_run');
+    const started = await startRun(env.ctx, String(/run_ticket "([^"]+)"/.exec(launch.prompt)?.[1]));
+    const me = await authenticate(env.ctx, started.session_token);
+    const details = new Map<string, any>();
+    for (const it of started.items) details.set(String(it.kind), await getItem(env.ctx, me.id, String(it.id)));
+    expect(details.get('announcement').client_message_id).toBeUndefined();
+    expect(details.get('announcement').instruction).toMatch(/real issue or a better option/);
+    expect(details.get('view_request').client_message_id).toBe(asked.message_id);
   });
 
   it('refuses a secret in the body', async () => {

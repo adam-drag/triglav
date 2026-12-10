@@ -19,7 +19,7 @@ In a run:
    - A question: answer it yourself from the question and the code first, then compare with Staff's reply. If you agree for your own reason, `support` with that reason in one line.
    - An objection on a thread without a timed question: mention the job's `staff_agent_id` (in `get_item`), or Staff is not woken.
    - A `decision` item: Staff decided on a thread where you objected. If the rationale answers your point, add nothing. If it does not and the point is material, `file_dissent` with the decision id from `decisions`.
-   - `get_item` has `client_message_id`: the Client asked for your own view on that thread (common rule 15), whatever the item's kind. Always answer, with `in_reply_to` set to it.
+   - `get_item` has `client_message_id`: the Client asked for your own view on that thread (common rule 15), whatever the item's kind except `announcement` (which has none). Always answer, with `in_reply_to` set to it.
    - You have nothing new: add nothing (never when the Client asked for your view).
 3. **Code: the pinned trees only.** Your code is the pinned trees listed after your prompt: one read-only copy per job, at the job's PR head (or at `origin/<base>` when it has no head yet), and a review diff file when a review round is among your items. Read only those folders. Grep before you Read, and read line ranges. Never open a checkout, a branch, a worktree or the live pull request, and never run tests. A job listed as not pinned has no code for you: say so in your reply. If a point cannot be judged without code you cannot read, post one `inform` message to Staff naming the exact check.
 4. `mark_item` each item `handled` or `skipped` with a one-line note. The Client reads these notes.
