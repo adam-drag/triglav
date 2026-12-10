@@ -4,6 +4,7 @@ import { createCtx } from './context.ts';
 import { createPool, migrate } from './db.ts';
 import { systemClock } from './lib.ts';
 import { LinearGraphql } from './linear.ts';
+import { FigmaRest, figmaSyncFromEnv } from './figma.ts';
 import { startScheduler } from './scheduler.ts';
 import { buildServer } from './server.ts';
 
@@ -45,7 +46,10 @@ for (let attempt = 1; ; attempt++) {
 }
 
 const linear = process.env.LINEAR_API_KEY ? new LinearGraphql(process.env.LINEAR_API_KEY) : null;
-const ctx = createCtx({ pool, clock: systemClock, linear, baseUrl });
+// FIGMA_TOKEN is read by the server only: agent processes and the runner never receive it (staffStartEnv drops it).
+const figma = process.env.FIGMA_TOKEN ? new FigmaRest(process.env.FIGMA_TOKEN) : null;
+const figmaSync = figmaSyncFromEnv(process.env);
+const ctx = createCtx({ pool, clock: systemClock, linear, figma, figmaSync, baseUrl });
 const transcriptDirs = { claude: process.env.ORCH_CLAUDE_DIR, codex: process.env.ORCH_CODEX_DIR };
 const webDir = join(import.meta.dirname, '..', 'web', 'dist');
 const app = buildServer(ctx, { enrollmentKey, runnerKey, passwordHash, webDir, transcriptDirs });

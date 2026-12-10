@@ -6,6 +6,8 @@ import { createCtx, type Ctx } from '../src/context.ts';
 import { createPool, exec, migrate } from '../src/db.ts';
 import { newId, type Clock } from '../src/lib.ts';
 import type { LinearSource, LinearTree } from '../src/linear.ts';
+import type { FigmaMeta, FigmaNode, FigmaSource } from '../src/figma.ts';
+import { AppError } from '../src/lib.ts';
 
 export const TEST_DB_URL = process.env.ORCH_TEST_DATABASE_URL;
 
@@ -40,12 +42,36 @@ export class FakeLinear implements LinearSource {
   }
 }
 
+/** A Figma file in memory: its name and last change, its pages, and its nodes. `error` makes the next call fail. */
+export class FakeFigma implements FigmaSource {
+  meta: FigmaMeta = { name: 'Manufacturing', lastModified: '2026-12-01T10:00:00.000Z' };
+  error: Error | null = null;
+  calls = 0;
+  doc: FigmaNode = { id: '0:0', type: 'DOCUMENT', children: [{ id: '1:1', name: 'Cover', type: 'CANVAS', children: [{ id: '2:2', name: 'Home', type: 'FRAME' }] }] };
+  nodes: Record<string, FigmaNode> = {};
+  async fileMeta(): Promise<FigmaMeta> {
+    this.calls++;
+    if (this.error) throw this.error;
+    return this.meta;
+  }
+  async overview(): Promise<FigmaNode> {
+    if (this.error) throw this.error;
+    return this.doc;
+  }
+  async node(_key: string, id: string): Promise<FigmaNode> {
+    if (this.error) throw this.error;
+    const n = this.nodes[id];
+    if (!n) throw new AppError('not_found', 'Figma has no node with that id in this file.', 404);
+    return n;
+  }
+}
+
 export function issue(identifier: string, title: string, extra: Partial<LinearTree> = {}) {
   return { id: `uuid-${identifier}`, identifier, title, description: `${title} description`, url: `https://linear.app/t/issue/${identifier}`, state: 'Todo', updatedAt: '2026-10-07T09:00:00.000Z', ...extra };
 }
 
 /** A fresh database per test file, dropped at the end. */
-export async function createTestCtx(linear: LinearSource | null = new FakeLinear()) {
+export async function createTestCtx(linear: LinearSource | null = new FakeLinear(), figma: FigmaSource | null = null) {
   if (!TEST_DB_URL) throw new Error('ORCH_TEST_DATABASE_URL is not set');
   const name = `orch_t_${randomBytes(4).toString('hex')}`;
   const admin = await mysql.createConnection({ uri: TEST_DB_URL });
@@ -56,11 +82,12 @@ export async function createTestCtx(linear: LinearSource | null = new FakeLinear
   const pool = createPool(url.toString());
   await migrate(pool);
   const clock = new FakeClock();
-  const ctx: Ctx = createCtx({ pool, clock, linear, baseUrl: 'http://localhost:7400' });
+  const ctx: Ctx = createCtx({ pool, clock, linear, figma, baseUrl: 'http://localhost:7400' });
   return {
     ctx,
     clock,
     linear: linear as FakeLinear,
+    figma: figma as FakeFigma | null,
     async close() {
       await pool.end();
       const a = await mysql.createConnection({ uri: TEST_DB_URL });

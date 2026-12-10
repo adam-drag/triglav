@@ -29,6 +29,9 @@ services:
       ORCH_RUNNER_KEY: ${ORCH_RUNNER_KEY:?Set ORCH_RUNNER_KEY in .env (openssl rand -hex 24, different from ORCH_ENROLLMENT_KEY)}
       ORCH_CLIENT_PASSWORD_HASH: ${ORCH_CLIENT_PASSWORD_HASH:?Run node scripts/set-password.ts to set the dashboard password}
       LINEAR_API_KEY: ${LINEAR_API_KEY:-}
+      FIGMA_TOKEN: ${FIGMA_TOKEN:-}
+      FIGMA_SYNC_AT: ${FIGMA_SYNC_AT:-}
+      FIGMA_SYNC_TZ: ${FIGMA_SYNC_TZ:-}
       ORCH_BIND: 0.0.0.0
       ORCH_PORT: "7400"
       # The agents' and the runner's address on this machine. It must stay a loopback URL; the server refuses another.

@@ -141,7 +141,7 @@ describe('staff-start argv', () => {
   });
 
   it('drops the orchestrator settings and secrets from the new session environment', () => {
-    const env = staffStartEnv({ PATH: '/bin', HOME: '/h', ORCH_ENROLLMENT_KEY: 'k', ORCH_URL: 'u', MYSQL_ROOT_PASSWORD: 'p', DATABASE_URL: 'd', LINEAR_API_KEY: 'l', ANTHROPIC_API_KEY: 'a' });
+    const env = staffStartEnv({ PATH: '/bin', HOME: '/h', ORCH_ENROLLMENT_KEY: 'k', ORCH_URL: 'u', MYSQL_ROOT_PASSWORD: 'p', DATABASE_URL: 'd', LINEAR_API_KEY: 'l', FIGMA_TOKEN: 'f', ANTHROPIC_API_KEY: 'a' });
     expect(env).toEqual({ PATH: '/bin', HOME: '/h', ANTHROPIC_API_KEY: 'a' });
   });
 

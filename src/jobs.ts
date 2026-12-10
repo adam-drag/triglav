@@ -573,6 +573,22 @@ export async function setControl(ctx: Ctx, jobId: string, action: 'pause' | 'res
 }
 
 /**
+ * Changes a job's base branch when the Client confirms an Architect's request (asked for 2026-12-08). Later local reviews and
+ * gate checks compare with origin/<base>. The worktree and the reviews already run keep theirs: each review stores its own base.
+ * Staff is not woken for it (not in STAFF_WAKE_TYPES); it reads the new base with get_job and sees the event on its next wake.
+ */
+export async function setJobBaseBranch(ctx: Ctx, jobId: string, baseBranch: string) {
+  return tx(ctx, async (conn) => {
+    const job = await lockJob(conn, jobId);
+    if (CLOSED.includes(job.status)) throw conflict(`Job ${job.id} is ${job.status}.`);
+    if (job.base_branch === baseBranch) return { job_id: job.id, base_branch: baseBranch, changed: false };
+    await exec(conn, `UPDATE jobs SET base_branch = ? WHERE id = ?`, [baseBranch, job.id]);
+    await emit(conn, ctx, { type: 'job.base_branch_changed', jobId: job.id, actor: CLIENT, targets: [job.staff_agent_id], payload: { from: job.base_branch, to: baseBranch } });
+    return { job_id: job.id, base_branch: baseBranch, changed: true };
+  });
+}
+
+/**
  * Client: reopens a job that was closed as done although it was not delivered (for example CI is red).
  * It goes back to delivering, so the next Senior takes the PR through the Copilot loop and CI.
  */
