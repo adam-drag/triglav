@@ -160,7 +160,7 @@ function checkPost(author: Author, input: PostInput) {
   if (input.type === 'announcement') {
     if (author.kind !== 'agent' || author.agent.role !== 'senior') throw forbidden('Only a Senior posts an announcement, about the job it holds.');
     if (!input.announcementKind) throw invalid(`An announcement needs announcement_kind: ${ANNOUNCEMENT_KINDS.join(' or ')}.`);
-    if (stance !== 'inform' || input.inReplyTo || input.intendedDecision) throw invalid('An announcement is a plain inform message, not a reply, and asks for no answer.');
+    if (stance !== 'inform' || input.inReplyTo || input.intendedDecision || input.mentions?.length) throw invalid('An announcement is a plain inform message with no reply target and no mentions: it asks for no answer and wakes nobody.');
   } else if (input.announcementKind) {
     throw invalid('announcement_kind is only for type "announcement".');
   }

@@ -63,6 +63,7 @@ describe.skipIf(!TEST_DB_URL)('announcements', () => {
     await expect(announce(r, jobId)).rejects.toThrow(/Only a Senior/);
     await expect(announce(senior, jobId, { announcementKind: undefined })).rejects.toThrow(/announcement_kind/);
     await expect(announce(senior, jobId, { stance: 'challenge', reason: 'r' })).rejects.toThrow(/plain inform/);
+    await expect(announce(senior, jobId, { mentions: [staff.id] })).rejects.toThrow(/no mentions/);
     await expect(postMessage(env.ctx, { kind: 'agent', agent: senior }, { jobId, type: 'discussion', body: 'x', announcementKind: 'pickup' } as any)).rejects.toThrow(/only for type/);
     // A Senior of another job has no live assignment on this one.
     const other = await setup();
