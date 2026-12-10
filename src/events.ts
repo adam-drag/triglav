@@ -42,7 +42,7 @@ export async function emit(conn: Conn, ctx: Ctx, e: EventInput): Promise<void> {
 export type Scope = 'owned' | 'all_jobs';
 
 /** Event types that wake a researcher by default. Everything stays readable through list_board. */
-export const RESEARCHER_WAKE_TYPES = ['question.opened', 'question.extended', 'proposal.posted', 'mention', 'review.submitted', 'review.verdict', 'blocker.raised'];
+export const RESEARCHER_WAKE_TYPES = ['question.opened', 'question.extended', 'proposal.posted', 'announcement.posted', 'mention', 'review.submitted', 'review.verdict', 'blocker.raised'];
 
 /**
  * Event types that end a Staff wait. Every wake is a model turn that re-reads the Staff's whole context, so routine

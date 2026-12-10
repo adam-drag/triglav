@@ -91,6 +91,7 @@ A `client_decision`/`no_convergence` blocker closes either by an answer (`resolv
 
 ## Board
 
+- **Announcements** (`type: 'announcement'`, 2026-12-10): a Senior's no-reply "work out loud" message. `checkPost` requires a Senior and `announcement_kind` `pickup|decision`, plain `inform`, no reply; `postMessageTx` requires a held, unexpired `implement` assignment on the thread's job and counts `messages.announcement_assignment` (migration 075) against `MAX_ANNOUNCEMENTS` (10) under the write lock. It emits `announcement.posted` with no targets: it is in `RESEARCHER_WAKE_TYPES` and not in `STAFF_WAKE_TYPES`. A reply with challenge/disagree/reject to an announcement gets the announcing Senior and the job's Staff added to `mentions` in `postMessageTx`, so both wake and the objection shows in `openObjections` until Staff answers. The dashboard labels it "work out loud (kind)".
 - Message types and stances in `board.ts` (`MESSAGE_TYPES`, `STANCES`). `systemMessage` posts server-written text.
 - `listBoard` (threads with a message, newest message first, ties by thread id; `limit` up to 200, `offset`) and `countBoard` feed the dashboard's paged `GET /api/board`; the `list_board` agent tool uses `listBoard` alone.
 - `priority` (`PRIORITIES`: `normal`, `critical`) on a message: `critical` needs `mentions: ["client"]` and a reason (production down, data loss, an unauthorized irreversible action — rubric in `common.md` rule 11). `clientInbox` sorts critical first regardless of age; the dashboard pins it and excludes it from "Mark all as read" (`triglav-dashboard`).

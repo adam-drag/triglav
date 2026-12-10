@@ -2177,7 +2177,7 @@ function ThreadPage({ id, version, names }: { id: string; version: number; names
               data-timely={m.timely === null ? '' : String(m.timely)}
             >
               <div className="meta">
-                #{m.id} <Who id={m.author} names={names} /> · {m.type} {m.stance !== 'inform' && <Pill value={m.stance} kind="stance" />}
+                #{m.id} <Who id={m.author} names={names} /> · {m.type === 'announcement' ? `work out loud (${m.announcement_kind ?? 'pickup'})` : m.type} {m.stance !== 'inform' && <Pill value={m.stance} kind="stance" />}
                 {m.priority === 'critical' && <Pill value="critical" kind="flag" />}
                 {m.intended_decision ? <Pill value="intended_decision" kind="flag" /> : null}
                 {m.timely === false && <Pill value="late" kind="flag" />} {m.in_reply_to && <span className="muted">reply to #{m.in_reply_to}</span>}
@@ -3658,7 +3658,7 @@ function ResearchPage({ version }: { version: number }) {
   );
 }
 
-const PERSONA_KIND_LABEL: Record<string, string> = { question: 'Questions', proposal: 'Proposals', review: 'Review rounds', client_decision: 'Client decisions' };
+const PERSONA_KIND_LABEL: Record<string, string> = { question: 'Questions', proposal: 'Proposals (and Senior announcements)', review: 'Review rounds', client_decision: 'Client decisions' };
 
 /**
  * The kinds of item a persona receives (PERSONA_KINDS in src/research.ts). `null` means all of them; unticking one stores
@@ -5333,7 +5333,7 @@ function OperatorPage({ chatId, version }: { chatId: string | undefined; version
 function ActivityPage({ version }: { version: number }) {
   const feed = useData<Json[]>('/api/feed', version);
   const [kind, setKind] = useState('all');
-  const items = (feed.data ?? []).filter((f) => kind === 'all' || (kind === 'code' ? f.type === 'artifact.recorded' : kind === 'board' ? ['message.posted', 'question.opened', 'decision.recorded'].includes(f.type) : !['artifact.recorded', 'message.posted', 'question.opened', 'decision.recorded'].includes(f.type)));
+  const items = (feed.data ?? []).filter((f) => kind === 'all' || (kind === 'code' ? f.type === 'artifact.recorded' : kind === 'board' ? ['message.posted', 'announcement.posted', 'question.opened', 'decision.recorded'].includes(f.type) : !['artifact.recorded', 'message.posted', 'question.opened', 'decision.recorded'].includes(f.type)));
   return (
     <Section
       title="Activity"

@@ -159,6 +159,7 @@ const FEED_ICON: Record<string, string> = {
   'delivery.confirmed': '★',
   'job.status': '●',
   'message.posted': '✎',
+  'announcement.posted': '✎',
   'question.opened': '?',
   'decision.recorded': '◆',
   'blocker.raised': '!',

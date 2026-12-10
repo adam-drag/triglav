@@ -7,7 +7,12 @@ import { emit, waitUntil } from './events.ts';
 import { CLIENT, CLOSED, generalThreadId, lockJob } from './jobs.ts';
 import { addSeconds, assertNoSecrets, conflict, forbidden, invalid, newId, notFound } from './lib.ts';
 
-export const MESSAGE_TYPES = ['discussion', 'reply', 'proposal', 'progress'] as const;
+export const MESSAGE_TYPES = ['discussion', 'reply', 'proposal', 'progress', 'announcement'] as const;
+/** A Senior's announcement is either its plan at pickup or a decision that changes approach, contract, data or user-visible behaviour. */
+export const ANNOUNCEMENT_KINDS = ['pickup', 'decision'] as const;
+export type AnnouncementKind = (typeof ANNOUNCEMENT_KINDS)[number];
+/** Announcements one assignment may post. The server refuses the next one. */
+export const MAX_ANNOUNCEMENTS = 10;
 export type MessageType = (typeof MESSAGE_TYPES)[number] | 'question' | 'decision' | 'review_finding' | 'escalation' | 'dissent';
 export const STANCES = ['inform', 'support', 'approve', 'challenge', 'disagree', 'reject'] as const;
 export type Stance = (typeof STANCES)[number];
@@ -88,12 +93,14 @@ async function insertMessage(
     intendedDecision?: boolean;
     timely?: boolean | null;
     receivedAt?: Date;
+    announcementKind?: AnnouncementKind | null;
+    announcementAssignment?: string | null;
   },
 ): Promise<number> {
   const result = await exec(
     conn,
-    `INSERT INTO messages (thread_id, job_id, author, type, stance, priority, reason, body, in_reply_to, mentions, to_client, intended_decision, received_at, timely)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (thread_id, job_id, author, type, stance, priority, reason, body, in_reply_to, mentions, to_client, intended_decision, received_at, timely, announcement_kind, announcement_assignment)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       m.threadId,
       m.jobId,
@@ -109,6 +116,8 @@ async function insertMessage(
       m.intendedDecision ?? false,
       m.receivedAt ?? ctx.clock.now(),
       m.timely ?? null,
+      m.announcementKind ?? null,
+      m.announcementAssignment ?? null,
     ],
   );
   return result.insertId;
@@ -133,6 +142,8 @@ export interface PostInput {
   mentions?: string[];
   intendedDecision?: boolean;
   requestId?: string;
+  /** Required for type `announcement`, refused for any other type. */
+  announcementKind?: AnnouncementKind;
 }
 
 /** The checks of a post that need no database: the body, the stance and its reason, secrets, and the Client tag. */
@@ -145,6 +156,13 @@ function checkPost(author: Author, input: PostInput) {
   const tagsClient = input.mentions?.includes(CLIENT_TAG) ?? false;
   if (tagsClient && author.kind === 'agent' && author.agent.role === 'researcher') {
     throw forbidden('Researchers advise on the board and do not tag the Client. Staff brings the Client what it needs.');
+  }
+  if (input.type === 'announcement') {
+    if (author.kind !== 'agent' || author.agent.role !== 'senior') throw forbidden('Only a Senior posts an announcement, about the job it holds.');
+    if (!input.announcementKind) throw invalid(`An announcement needs announcement_kind: ${ANNOUNCEMENT_KINDS.join(' or ')}.`);
+    if (stance !== 'inform' || input.inReplyTo || input.intendedDecision || input.mentions?.length) throw invalid('An announcement is a plain inform message with no reply target and no mentions: it asks for no answer and wakes nobody.');
+  } else if (input.announcementKind) {
+    throw invalid('announcement_kind is only for type "announcement".');
   }
   if (priority === 'critical') {
     if (!tagsClient) throw invalid('A critical message must be tagged to the client (mentions: ["client"]).');
@@ -179,8 +197,35 @@ export async function postMessageTx(conn: PoolConnection, ctx: Ctx, author: Auth
     const parent = await queryOne(conn, `SELECT id FROM messages WHERE id = ? AND thread_id = ?`, [input.inReplyTo, threadId]);
     if (!parent) throw invalid(`Message ${input.inReplyTo} is not in thread ${threadId}.`);
   }
-  if (author.kind === 'agent') await enforceReplyCap(conn, threadId, author.agent.id);
+  // An announcement has its own cap per assignment and asks for no answer, so the unanswered-messages rule skips it (and skips
+  // the author's own announcements when it counts, but another agent's announcement still counts as a post in between).
+  if (author.kind === 'agent' && input.type !== 'announcement') await enforceReplyCap(conn, threadId, author.agent.id);
   const now = ctx.clock.now();
+  // An announcement needs a live implement assignment of this Senior on the thread's job, and at most MAX_ANNOUNCEMENTS per
+  // assignment. The count and the insert run under the global write lock, so two posts cannot both take the last place.
+  let announcementAssignment: string | null = null;
+  if (input.type === 'announcement' && author.kind === 'agent') {
+    const held = await queryOne(
+      conn,
+      `SELECT id FROM assignments WHERE job_id = ? AND kind = 'implement' AND status = 'held' AND owner_agent_id = ? AND lease_expires_at > ? ORDER BY id LIMIT 1`,
+      [thread.job_id, author.agent.id, now],
+    );
+    if (!held) throw forbidden('An announcement needs a live assignment of yours on this job.');
+    // On a timed question's thread it would count as a timely reply and make a Staff decision look reviewed.
+    if (question || thread.kind !== 'discussion') throw invalid('Post an announcement on a discussion thread of the job (the General thread), not on a question.');
+    announcementAssignment = held.id as string;
+    const used = await queryOne(conn, `SELECT COUNT(*) AS n FROM messages WHERE announcement_assignment = ?`, [announcementAssignment]);
+    if (Number(used?.n ?? 0) >= MAX_ANNOUNCEMENTS) throw conflict(`This assignment already posted ${MAX_ANNOUNCEMENTS} announcements. Keep the next choice in report_progress.`);
+  }
+  // An objection to an announcement must reach the Senior and Staff: Staff is not woken by the announcement itself, so the reply
+  // carries the mentions that do it, and it then shows in open_objections until Staff answers.
+  let mentions = input.mentions;
+  if (input.inReplyTo && OBJECTIONS.includes(stance)) {
+    const parent = await queryOne(conn, `SELECT author, type FROM messages WHERE id = ?`, [input.inReplyTo]);
+    if (parent?.type === 'announcement') {
+      mentions = [...new Set([...(mentions ?? []), parent.author as string, job?.staff_agent_id as string | undefined].filter((t): t is string => !!t && t !== actor))];
+    }
+  }
   // A Client mention asks that agent for its view, so it must be someone who will see it and can answer.
   const asked = author.kind === 'client' ? (input.mentions ?? []).filter((t) => t !== CLIENT_TAG) : [];
   if (asked.length) {
@@ -205,21 +250,24 @@ export async function postMessageTx(conn: PoolConnection, ctx: Ctx, author: Auth
     reason: input.reason,
     body: input.body,
     inReplyTo: input.inReplyTo,
-    mentions: input.mentions,
+    mentions,
     intendedDecision: input.intendedDecision,
     timely,
     receivedAt: now,
+    announcementKind: input.type === 'announcement' ? input.announcementKind : null,
+    announcementAssignment,
   });
   const payload = { message_id: id, type: input.type, stance, priority, author: actor, excerpt: input.body.slice(0, 200) };
   await emit(conn, ctx, {
-    type: input.type === 'proposal' ? 'proposal.posted' : 'message.posted',
+    type: input.type === 'proposal' ? 'proposal.posted' : input.type === 'announcement' ? 'announcement.posted' : 'message.posted',
     jobId: thread.job_id,
     threadId,
     actor,
-    targets: [job?.staff_agent_id, question?.asker].filter((t): t is string => !!t && t !== actor),
-    payload,
+    // An announcement wakes nobody by itself (it is no Staff wake type); researchers get it through their inbox.
+    targets: input.type === 'announcement' ? [] : [job?.staff_agent_id, question?.asker].filter((t): t is string => !!t && t !== actor),
+    payload: input.type === 'announcement' ? { ...payload, announcement_kind: input.announcementKind } : payload,
   });
-  for (const target of input.mentions ?? []) {
+  for (const target of mentions ?? []) {
     if (target === CLIENT_TAG) continue;
     const mention = author.kind === 'client' ? { ...payload, view_requested: true } : payload;
     await emit(conn, ctx, { type: 'mention', jobId: thread.job_id, threadId, actor, targets: [target], payload: mention });
@@ -292,7 +340,7 @@ export async function markInboxSeen(ctx: Ctx, ids?: number[]) {
 
 /** Counts messages in a row: a post by the Client or another agent resets the count. */
 async function enforceReplyCap(conn: Conn, threadId: string, agentId: string) {
-  const recent = await query(conn, `SELECT author FROM messages WHERE thread_id = ? ORDER BY id DESC LIMIT ${POLICY.maxRepliesPerThread}`, [threadId]);
+  const recent = await query(conn, `SELECT author FROM messages WHERE thread_id = ? AND NOT (type = 'announcement' AND author = ?) ORDER BY id DESC LIMIT ${POLICY.maxRepliesPerThread}`, [threadId, agentId]);
   if (recent.length === POLICY.maxRepliesPerThread && recent.every((m) => m.author === agentId)) {
     throw conflict(`You already posted ${recent.length} messages in a row in this thread and nobody has replied. Stop here until someone else posts.`);
   }

@@ -4,7 +4,7 @@ import { query } from './db.ts';
 /** Restricts the feed to the events of these jobs (never empty-means-all), and optionally leaves out events a researcher wrote. */
 export type FeedFilter = { jobIds: string[]; noResearcher?: boolean };
 
-const FEED_TYPES = ['refinement.staff_posted', 'refinement.proposal_updated', 'refinement.approved', 'report.submitted', 'report.published', 'job_request.created', 'job_request.cancelled', 'artifact.recorded', 'review.submitted', 'review.verdict', 'delivery.reported', 'delivery.confirmed', 'job.status', 'message.posted', 'question.opened', 'decision.recorded', 'blocker.raised'];
+const FEED_TYPES = ['refinement.staff_posted', 'refinement.proposal_updated', 'refinement.approved', 'report.submitted', 'report.published', 'job_request.created', 'job_request.cancelled', 'artifact.recorded', 'review.submitted', 'review.verdict', 'delivery.reported', 'delivery.confirmed', 'job.status', 'message.posted', 'announcement.posted', 'question.opened', 'decision.recorded', 'blocker.raised'];
 
 /** Short one-line notices for the Client: who did what on which job, with a link. No details. */
 export async function feed(ctx: Ctx, filter?: FeedFilter) {
@@ -49,6 +49,10 @@ export async function feed(ctx: Ctx, filter?: FeedFilter) {
         break;
       case 'message.posted':
         if (r.role === 'researcher') text = `${who} commented on ${job}`;
+        link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
+        break;
+      case 'announcement.posted':
+        text = `${who} worked out loud on ${job} (${p.announcement_kind ?? 'pickup'})`;
         link = r.thread_id ? `#/threads/${r.thread_id}` : jobLink;
         break;
       case 'question.opened':
