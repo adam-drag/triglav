@@ -905,7 +905,7 @@ function reportAge(det: Detected, now: Date): string {
 export function unavailableSeatReason(seats: SeatPlan[], presence: (rt: RuntimeId) => boolean, age = ''): string | null {
   const bad = seats.find((s) => !presence(s.runtime));
   if (!bad) return null;
-  return `The seat ${bad.seat} needs ${familyOf(bad.runtime)} (${bad.runtime}), and it is not on this machine. ${age}`.trim();
+  return `The seat ${bad.seat} needs ${familyOf(bad.runtime) === 'codex' ? 'Codex' : 'Claude Code'}, and the runner did not find it. ${age}`.trim();
 }
 
 function modelsOf(det: Detected): Partial<Record<RuntimeId, string[]>> {

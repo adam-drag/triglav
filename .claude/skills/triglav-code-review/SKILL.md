@@ -5,7 +5,7 @@ description: How Triglav's local code review works - a Senior asks for a panel o
 
 # Local code review
 
-Verified against the code on 2026-12-10.
+Verified against the code on 2026-12-10. If you find this out of date, fix it in the same PR.
 
 ## Flow
 

@@ -955,7 +955,8 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
       await recordHostRuntimes(env.ctx, { codex: null, 'claude-code': { version: '2', models: [{ id: 'claude-opus-5-5', label: 'O', efforts: ['high'] }, { id: 'claude-sonnet-5-5', label: 'S', efforts: ['low'] }] } });
       await ageReport(20);
       const { senior } = await setup();
-      const r = await ask(senior);
+      await exec(env.ctx.pool, `UPDATE agents SET runtime = 'claude-code' WHERE id = ?`, [senior.id]);
+      const r = await ask({ ...senior, runtime: 'claude-code' } as Agent);
       expect(r.status).toBe('running');
       expect(r.seats.map((s: any) => s.runtime)).toEqual(['claude-code', 'claude-code']);
       expect(await launchRuntimes(r.review_id)).not.toContain('codex');
@@ -991,7 +992,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
 
     it('names the seat and the runtime when a resolved seat needs a runtime that is not available', () => {
       const seat = { seat: 'strong', kind: 'strong', runtime: 'codex', family: 'codex', model: 'm', effort: 'high', note: null } as any;
-      expect(unavailableSeatReason([seat], (rt) => rt !== 'codex', 'The runner\'s last report was 20 minutes ago.')).toBe("The seat strong needs codex (codex), and it is not on this machine. The runner's last report was 20 minutes ago.");
+      expect(unavailableSeatReason([seat], (rt) => rt !== 'codex', 'The runner\'s last report was 20 minutes ago.')).toBe("The seat strong needs Codex, and the runner did not find it. The runner's last report was 20 minutes ago.");
       expect(unavailableSeatReason([seat], () => true)).toBeNull();
     });
   });

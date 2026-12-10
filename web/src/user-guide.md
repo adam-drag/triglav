@@ -181,7 +181,7 @@ The host runner checks which of Claude Code and Codex are installed, when it sta
 
 - With only Claude Code: Staff Opus 5.5 high, Seniors and Reviewers Sonnet 5.5 high, Researchers Opus 5.5 high. A researcher then runs as a short `claude -p` run that can read code and use Triglav's tools, and nothing else: it has no shell and no file-writing tools, and it loads no other MCP server.
 - With only Codex: every role uses `gpt-6.1-sol`, Staff included. **New job** then starts Staff as a detached `codex exec` (it may write in the repository, and an automatic Codex reviewer decides when it needs the network, GitHub or a signed commit; it sees your `GITHUB_TOKEN`, so use it on repositories you trust it with), with its output in `~/.local/state/triglav/codex-staff-<request>.log`.
-- If the runner is off for more than 15 minutes, Triglav stops trusting the last check and uses your saved settings.
+- If the runner is off for more than 15 minutes, Triglav stops trusting the last check and uses your saved settings. The one exception is the local code review: it keeps going by the last check, so it never asks for a Codex or Claude Code seat on a program the machine did not have. If the review needs a program that is missing, it fails at once and a blocker names the seat and the program.
 
 ## Setting up
 
