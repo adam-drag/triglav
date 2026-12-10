@@ -73,7 +73,7 @@ describe.skipIf(!TEST_DB_URL)('initiatives', () => {
     expect(room.version.doc.blocks.filter((b) => b.kind === 'decision').map((b) => b.id)).toEqual(Array.from({ length: 16 }, (_, i) => `D${i + 1}`));
     // Nothing is marked "updated" in the imported version.
     expect(room.updated_in).toEqual({});
-    expect((await listInitiatives(env.ctx)).find((i: any) => i.key === 'public-template-pages')).toMatchObject({ current_version: 17, repos: ['frontend', 'pages', 'mesh'], pending_revisions: 0 });
+    expect((await listInitiatives(env.ctx)).initiatives.find((i: any) => i.key === 'public-template-pages')).toMatchObject({ current_version: 17, repos: ['frontend', 'pages', 'mesh'], pending_revisions: 0 });
     expect((await listChats(env.ctx)).map((c: any) => c.id)).not.toContain(imp.chat_id);
     await expect(importInitiative(env.ctx, fixture)).rejects.toThrow(/already/);
     // A design that does not hold together is refused whole.

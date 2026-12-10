@@ -852,3 +852,7 @@ tr.clickable { cursor: pointer; }
 .report-next { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
 .report-next h4 { margin: 0 0 8px; }
 .report-next .tabs { margin-bottom: 10px; }
+.cancelled-banner { margin: 8px 0 0; padding: 8px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel); }
+.cancel-confirm { flex-basis: 100%; margin: 8px 0 0; padding: 10px 12px; border: 1px solid var(--warn); border-radius: 8px; background: var(--panel); }
+.cancel-confirm ul { margin: 4px 0 8px 18px; }
+.show-cancelled { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; }

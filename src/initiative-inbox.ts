@@ -22,8 +22,9 @@ const AUTO_TO_REVIEW = ['held', 'checking', 'posted'];
  * Without a key, only initiatives with something waiting are returned; with one, that initiative always is.
  */
 export async function initiativeInbox(ctx: Ctx, key?: string) {
+  // A cancelled project has nothing waiting for the Client: with a key too, so its room shows no strip.
   const rows = key
-    ? [await initiativeByKey(ctx.pool, key)]
+    ? [await initiativeByKey(ctx.pool, key)].filter((i) => i.status === 'active')
     : await Promise.all((await query(ctx.pool, "SELECT `key` FROM initiatives WHERE status = 'active' ORDER BY updated_at DESC")).map((r) => initiativeByKey(ctx.pool, String(r.key))));
   const ids = new Set(rows.map((i) => i.id));
 

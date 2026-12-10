@@ -44,6 +44,7 @@ import { feed } from './feed.ts';
 import { initiativeOverview } from './initiative-overview.ts';
 import { initiativeInbox } from './initiative-inbox.ts';
 import { initiativeSummaries } from './initiative-summary.ts';
+import { cancelInitiative, cancelPreview, MAX_CANCEL_REASON, MAX_LISTED, restoreInitiative } from './initiative-cancel.ts';
 import { acceptEscalation, answersOfInitiative, autoDecisionsOf, approveAnswer, recordQuoteOutput, reopenAnswer, undoDecision } from './architect-answers.ts';
 import { autoModeOf, setAutoMode } from './architect-auto.ts';
 import { decideAction, expireHostActions, finishHostAction } from './operator-actions.ts';
@@ -91,6 +92,7 @@ function safeEqual(a: string, b: string): boolean {
  * - login and logout: they make and end the session.
  */
 const OPEN_API_ROUTES = new Set(['/api/health', '/api/hooks/stop', '/api/usage/claude', '/api/login', '/api/logout']);
+const includeCancelled = (req: FastifyRequest) => (req.query as { include_cancelled?: string }).include_cancelled === '1';
 
 /** The open routes the public dashboard listener keeps. The stop hook and the status line usage are for this machine only. */
 const PUBLIC_OPEN_ROUTES = new Set(['/api/health', '/api/login', '/api/logout']);
@@ -445,7 +447,7 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.get('/api/initiatives/:key/answers', async (req) => answersOfInitiative(ctx, (await initiativeByKey(ctx.pool, (req.params as { key: string }).key)).id));
   // What waits for the Client in each initiative: the Inbox's Initiatives section, or with ?key= the room's strip.
   // Each initiative with its progress, for Home and the Initiatives page.
-  app.get('/api/initiative-summary', async () => initiativeSummaries(ctx));
+  app.get('/api/initiative-summary', async (req) => initiativeSummaries(ctx, includeCancelled(req)));
   app.get('/api/initiative-inbox', async (req) => initiativeInbox(ctx, z.object({ key: z.string().max(64).optional() }).parse(req.query).key));
   app.post('/api/architect-answers/:id/accept', async (req) => acceptEscalation(ctx, (req.params as { id: string }).id));
   app.post('/api/architect-answers/:id/reopen', async (req) => reopenAnswer(ctx, (req.params as { id: string }).id));
@@ -604,7 +606,15 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // Initiatives (docs/plans/initiative-room.md): the Client imports a design and reads the room. Changes to a design come
   // only from a revision the Client confirms in the Architect's chat.
   const keyParam = (req: FastifyRequest) => (req.params as { key: string }).key;
-  app.get('/api/initiatives', async () => listInitiatives(ctx));
+  app.get('/api/initiatives', async (req) => listInitiatives(ctx, includeCancelled(req)));
+  // Cancel a project and restore it (src/initiative-cancel.ts, D13). Client-session routes: not in OPEN_API_ROUTES or
+  // PUBLIC_OPEN_ROUTES, and no MCP, Architect or Operator tool reaches them.
+  app.get('/api/initiatives/:key/cancel-preview', async (req) => cancelPreview(ctx, keyParam(req)));
+  app.post('/api/initiatives/:key/cancel', async (req) => {
+    const b = z.object({ reason: z.string().max(MAX_CANCEL_REASON).nullish(), jobs: z.array(z.string().max(64)).max(MAX_LISTED), starts: z.array(z.string().max(64)).max(MAX_LISTED) }).strict().parse(req.body ?? {});
+    return cancelInitiative(ctx, keyParam(req), b.reason, { jobs: b.jobs, starts: b.starts });
+  });
+  app.post('/api/initiatives/:key/restore', async (req) => restoreInitiative(ctx, keyParam(req)));
   app.post('/api/initiatives', { bodyLimit: 5_000_000 }, async (req) => importInitiative(ctx, req.body));
   // New initiative from the New job form (C-create): the server makes the key and version 1. A Client-session route (not in
   // OPEN_API_ROUTES), so an agent or the runner cannot call it.

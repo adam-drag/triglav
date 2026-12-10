@@ -25,6 +25,8 @@ const quoteField = (b: Json): string | null => {
 const QuoteContext = createContext<{ version: number; add: (c: ChipInput) => void } | null>(null);
 /** The merged check of each card of the current version: its PR and merge time, from the gate's evidence (phase 5). */
 type Merged = { url: string | null; merged_at: string; source: string };
+/** True in a cancelled project's room: the room is read-only, and an action the server would refuse is not offered. */
+const CancelledContext = createContext(false);
 const MergedContext = createContext<Record<string, Merged[]>>(Object.create(null));
 /** The merged checks of each card whose own job merged, keyed by that card: its PR and merge date (phase 5, Staff msg 5562). */
 const SourceMergeContext = createContext<Record<string, Merged[]>>(Object.create(null));
@@ -65,8 +67,9 @@ function clearDraftError(k: string) {
 type ChatSummary = { loaded: boolean; empty: boolean; working: boolean };
 function DraftBanner({ k, chat }: { k: string; chat: ChatSummary }) {
   const act = useAction();
+  const cancelled = useContext(CancelledContext);
   const [stored, setStored] = useState<string | null>(() => readDraftError(k));
-  if (!chat.loaded) return null;
+  if (!chat.loaded || cancelled) return null;
   if (chat.empty) {
     const retry = async () => {
       if (await act.run(() => post(`/api/initiatives/${k}/draft`, {}))) {
@@ -103,6 +106,7 @@ function ReposPanel({ k, repos, onSaved }: { k: string; repos: Json[]; onSaved: 
 
 function RepoSettings({ k, repo, onSaved }: { k: string; repo: Json; onSaved: () => void }) {
   const act = useAction();
+  const cancelled = useContext(CancelledContext);
   const [value, setValue] = useState<string>(repo.github ?? '');
   const [saved, setSaved] = useState(false);
   const save = async (e: FormEvent) => {
@@ -121,9 +125,9 @@ function RepoSettings({ k, repo, onSaved }: { k: string; repo: Json; onSaved: ()
       </div>
       <label className="field-label">
         GitHub repository (optional, owner/name)
-        <input data-testid="repo-settings-github" value={value} placeholder="acme/app" onChange={(e) => (setValue(e.target.value), setSaved(false))} />
+        <input data-testid="repo-settings-github" disabled={cancelled} value={value} placeholder="acme/app" onChange={(e) => (setValue(e.target.value), setSaved(false))} />
       </label>
-      <button data-testid="repo-settings-save" disabled={act.busy}>
+      <button data-testid="repo-settings-save" disabled={act.busy || cancelled}>
         {act.busy ? 'Saving...' : 'Save'}
       </button>
       {saved && (
@@ -301,6 +305,7 @@ function rowNote(b: Json): string | null {
 function Block({ b, updated, open = true, onToggle, children }: { b: Json; updated: number | undefined; open?: boolean; onToggle?: () => void; children: ReactNode }) {
   const quote = useContext(QuoteContext);
   const answers = useContext(AnswerContext);
+  const cancelled = useContext(CancelledContext);
   const field = quoteField(b);
   const note = onToggle ? rowNote(b) : null;
   const label = (
@@ -340,7 +345,7 @@ function Block({ b, updated, open = true, onToggle, children }: { b: Json; updat
       </div>
       {open && <div className="block-content">{children}</div>}
       {/* An undecided open decision shows its answer buttons even while its row is closed, so the Client need not open it. */}
-      {answers && b.kind === 'open' && !b.closed && !answers.answered.has(b.id) && (
+      {answers && !cancelled && b.kind === 'open' && !b.closed && !answers.answered.has(b.id) && (
         <div className="block-answer">
           {!open && <OpenText b={b} />}
           <AnswerForm b={b} send={answers.send} reload={answers.reload} />
@@ -617,6 +622,7 @@ function AnswerWalk({ blocks, answered, send, reload, onClose }: { blocks: Json[
 }
 
 function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k: string; data: Json; current: boolean; onChanged: () => void; onPlan: () => void; target: string | null; onShown: () => void }) {
+  const cancelled = useContext(CancelledContext);
   const [walking, setWalking] = useState(false);
   // The version after the last answer (the reload may not have arrived yet) and the blocks answered since the design was read.
   // Answers are sent one at a time, each from the version the one before it wrote, so two quick clicks never share a version.
@@ -733,7 +739,7 @@ function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k
               <div className="design-section-head">
                 <h4>{title}</h4>
                 <span className="muted">{(kind === 'open' ? Boolean(q || onlyUpdated) : shown.length !== all.length) ? `${shownCount} of ${count}` : count}</span>
-                {kind === 'open' && current && (
+                {kind === 'open' && current && !cancelled && (
                   <button type="button" className="link answer-walk-open" data-testid="answer-walk-open" aria-expanded={walking} onClick={() => setWalking((v) => !v)}>
                     Answer open decisions
                   </button>
@@ -744,7 +750,7 @@ function DesignTab({ k, data, current, onChanged, onPlan, target, onShown }: { k
                   </button>
                 )}
               </div>
-              {kind === 'open' && current && walking && <AnswerWalk blocks={blocks} answered={answered} send={send} reload={onChanged} onClose={() => setWalking(false)} />}
+              {kind === 'open' && current && !cancelled && walking && <AnswerWalk blocks={blocks} answered={answered} send={send} reload={onChanged} onClose={() => setWalking(false)} />}
               {shown.length === 0 && <p className="muted design-none">No block here matches the filter.</p>}
               {shown.map((b) =>
                 rows ? (
@@ -1283,6 +1289,7 @@ function PlanTab({ k, data, current, version, onChanged, target, onShown }: { k:
 function MilestoneStart({ k, milestone, onChanged }: { k: string; milestone: string; onChanged: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const act = useAction();
+  if (useContext(CancelledContext)) return null;
   if (!confirming) {
     return (
       <button type="button" className="link" data-testid="milestone-start" onClick={() => setConfirming(true)}>
@@ -1361,6 +1368,7 @@ function CopyCommand({ command }: { command: string }) {
 
 /** A card's job: its state, gates, change since start and Start. `compact` leaves out the key and title, which the Plan tab shows beside it. */
 function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onChanged: () => void; compact?: boolean }) {
+  const cancelled = useContext(CancelledContext);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [markKey, setMarkKey] = useState<string | null>(null);
   const [reason, setReason] = useState('');
@@ -1423,12 +1431,12 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
         <div className="job-changed" data-testid="job-changed">
           <strong>Changed since start.</strong>{' '}
           <span className="muted">{(c.change?.fields ?? []).map((f: Json) => `${f.field}: ${JSON.stringify(f.before)} to ${JSON.stringify(f.after)}`).join('; ')}</span>
-          {!dismissing && (
+          {!dismissing && !cancelled && (
             <button type="button" className="link" data-testid="job-dismiss-change" onClick={() => setDismissing(true)}>
               Dismiss
             </button>
           )}
-          {dismissing && (
+          {dismissing && !cancelled && (
             <form
               data-testid="job-dismiss-form"
               onSubmit={(e) => {
@@ -1468,12 +1476,12 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
                   )}
                 </span>
               )}
-              {g.markable && !g.met && markKey !== g.key && (
+              {g.markable && !g.met && !cancelled && markKey !== g.key && (
                 <button type="button" className="link" data-testid="gate-mark" onClick={() => (setMarkKey(g.key), setReason(''))}>
                   Mark met
                 </button>
               )}
-              {markKey === g.key && (
+              {markKey === g.key && !cancelled && (
                 <form
                   className="gate-mark-form"
                   data-testid="gate-mark-form"
@@ -1510,12 +1518,12 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
       {compact && c.state === 'ready' && !preview && !c.start_block && !started && (
         <p className="muted job-ready-note">Every gate is met. Start shows the prompt it sends first, and nothing runs until you confirm it.</p>
       )}
-      {c.state === 'ready' && !preview && !c.start_block && (
+      {c.state === 'ready' && !preview && !c.start_block && !cancelled && (
         <button type="button" className={compact ? 'primary job-start' : undefined} data-testid="card-start" onClick={openStart} disabled={act.busy}>
           Start
         </button>
       )}
-      {preview && (
+      {preview && !cancelled && (
         <div className="start-confirm" data-testid="start-confirm">
           {preview.warning && <p className="warn-note">{preview.warning}</p>}
           <OverlapNote overlap={preview.overlap} />
@@ -1607,6 +1615,7 @@ const AUTO_STATE: Record<string, string> = {
  */
 function AutoModeSwitch({ k, view, onChanged }: { k: string; view: AutoView | null; onChanged: () => void }) {
   const act = useAction();
+  const cancelled = useContext(CancelledContext);
   const [asking, setAsking] = useState(false);
   const [pulse, setPulse] = useState(false);
   const loaded = view !== null;
@@ -1631,6 +1640,7 @@ function AutoModeSwitch({ k, view, onChanged }: { k: string; view: AutoView | nu
       setAsking(false);
       onChanged();
     });
+  if (cancelled) return null;
   return (
     <span className="auto-mode">
       <span className={`auto-switch${on ? ' on' : ''}${pulse ? ' pulse' : ''}`} data-testid="auto-switch">
@@ -1815,6 +1825,7 @@ type ReportRow = { job_id: string; title: string | null; status: string; repo_pa
  */
 function ResearchTab({ k, version, onChanged }: { k: string; version: number; onChanged: () => void }) {
   const act = useAction();
+  const cancelled = useContext(CancelledContext);
   const { data, error, reload } = useData<{ linked: ReportRow[]; candidates: ReportRow[] }>(`/api/initiatives/${k}/reports`, version);
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading...</p>;
@@ -1843,7 +1854,7 @@ function ResearchTab({ k, version, onChanged }: { k: string; version: number; on
               ))}
               {(r.versions ?? []).length === 0 && <li className="muted">No version yet.</li>}
             </ul>
-            <button
+            {!cancelled && <button
               type="button"
               className="link"
               data-testid="unlink-report"
@@ -1851,11 +1862,11 @@ function ResearchTab({ k, version, onChanged }: { k: string; version: number; on
               onClick={() => act.run(async () => (await post(`/api/initiatives/${k}/reports/${encodeURIComponent(r.job_id)}`, {}, 'DELETE'), changed()))}
             >
               Unlink
-            </button>
+            </button>}
           </li>
         ))}
       </ul>
-      <h3>Research jobs that can be linked</h3>
+      {!cancelled && <><h3>Research jobs that can be linked</h3>
       {data.candidates.length === 0 && <p className="muted">No unlinked research job is on this project's repositories.</p>}
       <ul className="report-list" data-testid="candidate-report-list">
         {data.candidates.map((r) => (
@@ -1866,7 +1877,7 @@ function ResearchTab({ k, version, onChanged }: { k: string; version: number; on
             </button>
           </li>
         ))}
-      </ul>
+      </ul></>}
       {act.error && <p className="error">{act.error}</p>}
     </div>
   );
@@ -1895,7 +1906,7 @@ function storedWidth(): ArchitectWidth {
  * when a message or a Confirm card arrived since the pane was last open. The chat stays loaded in every width, so the dot
  * and the room's reload on a card work while it is folded.
  */
-function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks }: { chatId: string; onSummary: (s: ChatSummary) => void; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
+function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chips, onRemove, onSent, blocks, readOnly }: { readOnly: boolean; chatId: string; onSummary: (s: ChatSummary) => void; width: ArchitectWidth; pane: 'design' | 'architect'; onWidth: (w: ArchitectWidth) => void; onDecided: () => void; chips: Chip[]; onRemove: (n: number) => void; onSent: (sent: Chip[]) => void; blocks: BlockLinks }) {
   const chat = useChat(chatId, ARCHITECT_CHATS);
   // The drafting banner outside this pane needs three values; they change rarely, unlike the streamed text.
   const empty = chat.messages.length === 0;
@@ -1957,7 +1968,7 @@ function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chi
           </div>
         </div>
         <p className="muted architect-note">The Architect reads this design and the code at origin. A change it proposes waits for your Confirm.</p>
-        <ChatLog chatId={chatId} chat={chat} who="The Architect" onDecided={onDecided} reply={reply} blocks={blocks} showKey={`${width}:${pane}`} empty={<p className="muted chat-empty">Ask the Architect about the design, or tell it what changed.</p>} />
+        <ChatLog chatId={chatId} chat={chat} who="The Architect" onDecided={onDecided} reply={readOnly ? undefined : reply} blocks={blocks} showKey={`${width}:${pane}`} empty={<p className="muted chat-empty">Ask the Architect about the design, or tell it what changed.</p>} />
       {chips.length > 0 && (
         <ul className="quote-chips" data-testid="quote-chips" aria-label="References">
           {chips.map((c, n) => (
@@ -1973,8 +1984,116 @@ function ArchitectPane({ chatId, onSummary, width, pane, onWidth, onDecided, chi
           ))}
         </ul>
       )}
-        <ChatComposer chatId={chatId} base={ARCHITECT_CHATS} working={chat.state === 'working'} placeholder="Ask the Architect" images send={send} />
+        {readOnly ? (
+          <p className="muted architect-note" data-testid="architect-readonly">This project is cancelled, so you cannot write to the Architect. Restore it to write again.</p>
+        ) : (
+          <ChatComposer chatId={chatId} base={ARCHITECT_CHATS} working={chat.state === 'working'} placeholder="Ask the Architect" images send={send} />
+        )}
       </div>
+    </div>
+  );
+}
+
+/** What cancelling a project would stop, from GET /api/initiatives/:key/cancel-preview. */
+type CancelPreview = { jobs: { id: string; identifier: string | null; title: string; status: string; subjobs: { id: string; identifier: string | null; title: string; status: string }[] }[]; starting: { card_key: string; request_id: string }[] };
+
+/**
+ * The Cancel project button and its confirm. The confirm reads what is open now and says that each of those jobs will be
+ * cancelled; with nothing open it says only the status changes. Open pull requests are not touched.
+ */
+function CancelProject({ k, onChanged }: { k: string; onChanged: () => void }) {
+  const act = useAction();
+  const [preview, setPreview] = useState<CancelPreview | null>(null);
+  const [reason, setReason] = useState('');
+  if (!preview) {
+    return (
+      <button type="button" data-testid="cancel-project" disabled={act.busy} onClick={() => void act.run(async () => setPreview(await get<CancelPreview>(`/api/initiatives/${k}/cancel-preview`)))}>
+        Cancel project
+      </button>
+    );
+  }
+  const none = preview.jobs.length === 0 && preview.starting.length === 0;
+  return (
+    <div className="cancel-confirm" data-testid="cancel-confirm" role="group" aria-label="Cancel this project">
+      <p>
+        <strong>Cancel this project?</strong> It leaves the project lists and its Architect stops. Its design, chat and jobs stay, and you can restore it.
+      </p>
+      {none ? (
+        <p className="muted" data-testid="cancel-none">No job is open, so only the status changes.</p>
+      ) : (
+        <div data-testid="cancel-jobs">
+          <p>These will be cancelled:</p>
+          <ul>
+            {preview.jobs.map((j) => (
+              <li key={j.id} data-testid="cancel-job">
+                {j.identifier ?? j.id}: {j.title} <span className="muted">({j.status})</span>
+                {j.subjobs.length > 0 && (
+                  <ul>
+                    {j.subjobs.map((c) => (
+                      <li key={c.id} data-testid="cancel-subjob">
+                        {c.identifier ?? c.id}: {c.title} <span className="muted">({c.status})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </li>
+            ))}
+            {preview.starting.map((x) => (
+              <li key={x.request_id} data-testid="cancel-starting">
+                Card {x.card_key}: <span className="muted">Starting</span>
+              </li>
+            ))}
+          </ul>
+          <p className="muted">Open pull requests stay open on GitHub. Close them there if you do not want them.</p>
+        </div>
+      )}
+      <label className="field-label">
+        Reason (optional)
+        <input data-testid="cancel-reason" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <div className="actions">
+        <button
+          type="button"
+          className="primary"
+          data-testid="cancel-confirm-button"
+          disabled={act.busy}
+          onClick={() =>
+            void act.run(async () => {
+              try {
+                // What the confirm listed: the server refuses when the open work is no longer exactly this.
+                await post(`/api/initiatives/${k}/cancel`, { reason: reason.trim() || null, jobs: preview.jobs.map((j) => j.id), starts: preview.starting.map((x) => x.request_id) });
+              } catch (e) {
+                if (e instanceof Error && /open work changed/.test(e.message)) setPreview(await get<CancelPreview>(`/api/initiatives/${k}/cancel-preview`));
+                throw e;
+              }
+              setPreview(null);
+              onChanged();
+            })
+          }
+        >
+          {act.busy ? 'Cancelling...' : 'Cancel project'}
+        </button>
+        <button type="button" className="link" data-testid="cancel-keep" onClick={() => setPreview(null)}>
+          Keep the project
+        </button>
+        {act.error && <span className="error">{act.error}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** The banner of a cancelled room, with the reason if there is one, and Restore. */
+function CancelledBanner({ k, reason, onChanged }: { k: string; reason: string | null; onChanged: () => void }) {
+  const act = useAction();
+  return (
+    <div className="cancelled-banner" data-testid="cancelled-banner" role="status">
+      <span>
+        This project is cancelled.{reason ? <> Reason: <span data-testid="cancelled-reason">{reason}</span></> : null}
+      </span>{' '}
+      <button type="button" className="primary" data-testid="restore-project" disabled={act.busy} onClick={() => void act.run(async () => (await post(`/api/initiatives/${k}/restore`, {}), onChanged()))}>
+        {act.busy ? 'Restoring...' : 'Restore'}
+      </button>
+      {act.error && <span className="error">{act.error}</span>}
     </div>
   );
 }
@@ -2059,6 +2178,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
   if (error) return <p className="error">{error}</p>;
   if (!data) return <p className="muted">Loading...</p>;
   const i = data.initiative;
+  const cancelled = i.status === 'archived';
   // An initiative started from a research report keeps the job and version in its first version's trigger (<job>@v<version>).
   const first = (data.versions as Json[]).find((v) => v.version === 1);
   const ref = first?.trigger_kind === 'research' ? /^(.+)@v(\d+)$/.exec(String(first.trigger_ref ?? '')) : null;
@@ -2072,7 +2192,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
   const sources: Record<string, Merged[]> = shown ? Object.create(null) : mergedSourcesOf((jobs.data?.cards ?? []) as Json[]);
   // A chip names the version on screen, so a quote of an older version says which one it came from.
   // A quote opens a folded Architect, so the chip is in view above the message box.
-  const quote = {
+  const quote = cancelled ? null : {
     version: data.version.version as number,
     add: (c: ChipInput) => {
       if (width === 'rail') setWidth(lastOpen.current);
@@ -2081,6 +2201,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
   };
   return (
     <QuoteContext.Provider value={quote}>
+      <CancelledContext.Provider value={cancelled}>
       <MergedContext.Provider value={merged}>
         <SourceMergeContext.Provider value={sources}>
           <div className={`room show-${pane}`} data-testid="room">
@@ -2119,7 +2240,9 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
                 Figma
               </button>
               <AutoModeSwitch k={k} view={autoView} onChanged={autoChanged} />
+              {!cancelled && <CancelProject k={k} onChanged={autoChanged} />}
             </div>
+            {cancelled && <CancelledBanner k={k} reason={i.cancel_reason ?? null} onChanged={autoChanged} />}
             {showRepos && <ReposPanel k={k} repos={i.repos} onSaved={reload} />}
             {showFigma && <FigmaPanel k={k} figma={i.figma ?? { configured: false, url: null }} onSaved={reload} />}
             {autoView?.on && (
@@ -2196,7 +2319,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
                 {tab === 'history' && (
                   <>
                     <HistoryTab data={data} />
-                    <AutoDecisions view={autoView} onChanged={autoChanged} />
+                    {!cancelled && <AutoDecisions view={autoView} onChanged={autoChanged} />}
                   </>
                 )}
               </div>
@@ -2216,6 +2339,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
                   width={width}
                   pane={pane}
                   onWidth={setWidth}
+                  readOnly={cancelled}
                   chips={chips}
                   onRemove={(n) => setChips((list) => list.filter((_, idx) => idx !== n))}
                   onSent={(sent) => setChips((list) => list.filter((c) => !sent.includes(c)))}
@@ -2229,6 +2353,7 @@ export function InitiativePage({ k, version, at = [], inbox, overview }: { k: st
           </div>
         </SourceMergeContext.Provider>
       </MergedContext.Provider>
+      </CancelledContext.Provider>
     </QuoteContext.Provider>
   );
 }

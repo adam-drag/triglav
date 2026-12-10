@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
 import { exec, parseJson, query, queryOne } from '../src/db.ts';
 import { emit } from '../src/events.ts';
-import { ARCHITECT_WAKE_MS, digestArchitects, flushArchitectWakes, recordPrOutput, routeToArchitect } from '../src/architect-wake.ts';
+import { ARCHITECT_WAKE_MS, digestArchitects, flushArchitectWakes, recordPrOutput, routeToArchitect, wakeForOpenAnswer } from '../src/architect-wake.ts';
 import { newId } from '../src/lib.ts';
 import { applyRevision, closeRevision, getInitiative, importInitiative, initiativeByKey, keepGateMet, revisionView, storeRevision, versionOf } from '../src/initiatives.ts';
 import { ADDENDUM_MAX_CHARS, addendumCardText, applyAddendum, changeRoomMin, CONFIRM_SUMMARY_MAX, describeAddendum, insertAddendum } from '../src/architect-addenda.ts';
@@ -33,8 +33,12 @@ import { decideAction, expireStaleCards, finishHostAction, runAutoAction, runAut
 import { initiativeInbox } from '../src/initiative-inbox.ts';
 import { initiativeSummaries } from '../src/initiative-summary.ts';
 import { readdirSync, readFileSync } from 'node:fs';
+import { cancelInitiative, cancelPreview, restoreInitiative } from '../src/initiative-cancel.ts';
+import { listInitiatives } from '../src/initiatives.ts';
+import { placeAction } from '../src/operator-actions.ts';
+import { notifyOperator, sendChatMessage } from '../src/chat.ts';
 import { buildServer } from '../src/server.ts';
-import { loginCookie, testServerKeys } from './helpers.ts';
+import { asClient, loginCookie, testServerKeys } from './helpers.ts';
 
 // Start, the merged check and manual marks against a real MySQL (ORCH_TEST_DATABASE_URL). Skipped otherwise.
 
@@ -3656,6 +3660,266 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       const stored = await queryOne(env.ctx.pool, 'SELECT state, result FROM initiative_pr_reads WHERE job_id = ?', [a.job_id]);
       expect(stored!.state).toBe('refused');
       expect(String(stored!.result)).toContain('no pull request JSON');
+    });
+  });
+  describe('Cancel and restore a project', () => {
+    const idOf = async (key: string) => (await initiativeByKey(env.ctx.pool, key)).id;
+    const chatOf = async (key: string) => String((await queryOne(env.ctx.pool, 'SELECT chat_id FROM initiatives WHERE `key` = ?', [key]))!.chat_id);
+    const sendsOf = async (chatId: string) => (await query(env.ctx.pool, `SELECT text FROM chat_commands WHERE chat_id = ? AND kind = 'send' ORDER BY id`, [chatId])).map((r: any) => String(r.text));
+    const jobStatus = async (id: string) => String((await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [id]))!.status);
+    const statusOf = async (key: string) => String((await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key]))!.status);
+    async function subjob(parent: string, status = 'in_progress') {
+      const sub = newId('job');
+      const now = env.ctx.clock.now();
+      await exec(env.ctx.pool, `INSERT INTO jobs (id, parent_job_id, linear_issue_id, linear_identifier, linear_url, title, repo_path, base_branch, status, linear_snapshot, linear_fetched_at, created_at, updated_at) VALUES (?, ?, ?, ?, '', 'Subjob', '/home/u/app', 'main', ?, '{}', ?, ?, ?)`, [sub, parent, sub, sub, status, now, now, now]);
+      return sub;
+    }
+    /** A room with card a running (and one open subjob) and card d started but not yet picked up by the runner. */
+    async function busyRoom() {
+      const key = await room();
+      const s = await staff();
+      const a = await startAndRegister(s, key, 'a');
+      const sub = await subjob(a.job_id);
+      const d = await start(key, 'd');
+      return { key, s, a, sub, d };
+    }
+
+    it('lists what a cancel would stop: open card jobs with their subjobs, and starts with no job yet', async () => {
+      const { key, a, sub, d } = await busyRoom();
+      const p = await cancelPreview(env.ctx, key);
+      expect(p.jobs).toHaveLength(1);
+      expect(p.jobs[0]).toMatchObject({ id: a.job_id, card_key: 'a', subjobs: [{ id: sub }] });
+      expect(p.starting).toEqual([{ card_key: 'd', request_id: d.request_id }]);
+    });
+
+    it('cancels the jobs, the subjobs and a queued start, ends auto mode and queues a stop for the Architect, in one step', async () => {
+      const { key, a, sub, d } = await busyRoom();
+      await setAutoMode(env.ctx, key, true);
+      const chat = await chatOf(key);
+      const out = await cancelInitiative(env.ctx, key, ' Not needed any more ');
+      expect(out).toMatchObject({ status: 'archived', cancelled_jobs: 1, cancelled_starts: 1 });
+      expect(await queryOne(env.ctx.pool, 'SELECT status, cancel_reason, cancelled_at, auto_mode_until, architect_wake_pending FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'archived', cancel_reason: 'Not needed any more', cancelled_at: expect.any(Date), auto_mode_until: null, architect_wake_pending: null });
+      expect(await jobStatus(a.job_id)).toBe('cancelled');
+      expect(await jobStatus(sub)).toBe('cancelled');
+      expect(await queryOne(env.ctx.pool, 'SELECT status, dismissed_at FROM job_requests WHERE id = ?', [d.request_id])).toMatchObject({ status: 'cancelled', dismissed_at: expect.any(Date) });
+      expect(await queryOne(env.ctx.pool, 'SELECT finished_at FROM launches WHERE id = ?', [d.launch_id])).toMatchObject({ finished_at: expect.any(Date) });
+      expect(await query(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'stop' AND taken_at IS NULL`, [chat])).toHaveLength(1);
+      expect((await autoModeOf(env.ctx.pool, env.ctx, await idOf(key))).on).toBe(false);
+      expect((await cancelPreview(env.ctx, key)).jobs).toEqual([]);
+    });
+
+    it('with no open jobs only the status changes', async () => {
+      const key = await room();
+      expect(await cancelInitiative(env.ctx, key)).toMatchObject({ cancelled_jobs: 0, cancelled_starts: 0 });
+      expect(await statusOf(key)).toBe('archived');
+    });
+
+    it('rolls everything back when a step fails: the project stays active and its jobs are as they were', async () => {
+      const { key, a, sub } = await busyRoom();
+      const chat = await chatOf(key);
+      const before = await jobStatus(a.job_id);
+      // The stop command is the last write before the event, so the jobs are cancelled by then.
+      await exec(env.ctx.pool, 'DROP TRIGGER IF EXISTS fail_stop');
+      await exec(env.ctx.pool, `CREATE TRIGGER fail_stop BEFORE INSERT ON chat_commands FOR EACH ROW BEGIN IF NEW.kind = 'stop' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'stop failed'; END IF; END`);
+      try {
+        await expect(cancelInitiative(env.ctx, key, 'x')).rejects.toThrow(/stop failed/);
+      } finally {
+        await exec(env.ctx.pool, 'DROP TRIGGER IF EXISTS fail_stop');
+      }
+      expect(await statusOf(key)).toBe('active');
+      expect(await jobStatus(a.job_id)).toBe(before);
+      expect(await jobStatus(sub)).toBe('in_progress');
+      expect(await query(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'stop'`, [chat])).toHaveLength(0);
+    });
+
+    it('refuses a second cancel and a restore of an active project, and checks the reason', async () => {
+      const key = await room();
+      await expect(restoreInitiative(env.ctx, key)).rejects.toThrow(/nothing to restore/);
+      await expect(cancelInitiative(env.ctx, key, 'x'.repeat(501))).rejects.toThrow(/longer than/);
+      await cancelInitiative(env.ctx, key);
+      await expect(cancelInitiative(env.ctx, key)).rejects.toThrow(/cannot be cancelled/);
+    });
+
+    it('cancels only what the confirm listed: a job that appeared after the preview refuses the cancel and leaves the project active', async () => {
+      const { key, a, d } = await busyRoom();
+      const p = await cancelPreview(env.ctx, key);
+      const listed = { jobs: p.jobs.map((j) => j.id), starts: p.starting.map((x) => x.request_id) };
+      await cancelInitiative(env.ctx, key, null, { jobs: listed.jobs.slice(1), starts: listed.starts }).then(
+        () => { throw new Error('should refuse'); },
+        (e) => expect(String(e.message)).toMatch(/open work changed/),
+      );
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [a.job_id])).not.toMatchObject({ status: 'cancelled' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'stop'`, [await chatOf(key)])).toBeFalsy();
+      await expect(cancelInitiative(env.ctx, key, null, { jobs: listed.jobs, starts: [] })).rejects.toThrow(/open work changed/);
+      await expect(cancelInitiative(env.ctx, key, null, { jobs: [listed.jobs[0], listed.jobs[0]], starts: listed.starts })).rejects.toThrow(/open work changed/);
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM initiatives WHERE `key` = ?', [key])).toMatchObject({ status: 'active' });
+      expect(await cancelInitiative(env.ctx, key, null, listed)).toMatchObject({ cancelled_jobs: 1, cancelled_starts: 1 });
+      expect(d.request_id).toBeTruthy();
+    });
+
+    it('refuses a Confirm that lands after the cancel without queueing its host command, and refuses Architect writes but not reads', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      const id = newId('act');
+      const args = JSON.stringify({ job_id: 'job_x', pr_url: 'https://github.com/owner/app/pull/12' });
+      await exec(env.ctx.pool, `INSERT INTO chat_actions (id, chat_id, kind, args, summary, reason, state, auto, created_at) VALUES (?, ?, 'mark_pr_ready', ?, 'Ready.', NULL, 'pending', 0, ?)`, [id, chat, args, env.clock.now()]);
+      const ini = await initiativeByKey(env.ctx.pool, key);
+      const server = buildArchitectServer(env.ctx, chat, ini.id);
+      const [x, y] = InMemoryTransport.createLinkedPair();
+      await server.connect(x);
+      const client = new Client({ name: 'test', version: '1' });
+      await client.connect(y);
+      // The project is archived between the card being placed and the Client's click (the cancel's own expiry is tested elsewhere).
+      await exec(env.ctx.pool, `UPDATE initiatives SET status = 'archived' WHERE id = ?`, [ini.id]);
+      await decideAction(env.ctx, chat, id, 'confirm');
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chat_actions WHERE id = ?', [id])).toMatchObject({ state: 'failed' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host'`, [chat])).toBeFalsy();
+      const write: any = await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } });
+      expect(write.isError).toBe(true);
+      expect(write.content[0].text).toMatch(/nothing can be written/);
+      expect((await client.callTool({ name: 'get_initiative', arguments: {} }) as any).isError).toBeFalsy();
+      await exec(env.ctx.pool, `UPDATE initiatives SET status = 'active' WHERE id = ?`, [ini.id]);
+      expect(((await client.callTool({ name: 'suggest_replies', arguments: { replies: ['Yes'] } })) as any).isError).toBeFalsy();
+    });
+
+    it('lists and cancels an open subjob whose parent is already cancelled (a split reopened for delivery)', async () => {
+      const { key, a, sub } = await busyRoom();
+      await exec(env.ctx.pool, `UPDATE jobs SET status = 'cancelled' WHERE id = ?`, [a.job_id]);
+      const p = await cancelPreview(env.ctx, key);
+      expect(p.jobs.map((j) => j.id)).toEqual([sub]);
+      await cancelInitiative(env.ctx, key, null, { jobs: [sub], starts: p.starting.map((x) => x.request_id) });
+      expect(await queryOne(env.ctx.pool, 'SELECT status FROM jobs WHERE id = ?', [sub])).toMatchObject({ status: 'cancelled' });
+    });
+
+    it('refuses an auto-mode host action for a cancelled project and queues nothing', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      await cancelInitiative(env.ctx, key);
+      await expect(runAutoAction(env.ctx, chat, 'mark_pr_ready', { job_id: 'job_x', pr_url: 'https://github.com/owner/app/pull/12' }, 'Ready.', undefined, async () => {})).rejects.toThrow(/cancelled/);
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host'`, [chat])).toBeFalsy();
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_actions WHERE chat_id = ? AND kind = 'mark_pr_ready'`, [chat])).toBeFalsy();
+    });
+
+    it('fails a running action and drops its host command, so its result never restarts the stopped Architect, and takes no new card', async () => {
+      const key = await room();
+      const chat = await chatOf(key);
+      const id = newId('act');
+      await exec(env.ctx.pool, `INSERT INTO chat_actions (id, chat_id, kind, args, summary, reason, state, auto, created_at) VALUES (?, ?, 'mark_pr_ready', '{}', 'Ready.', NULL, 'running', 1, ?)`, [id, chat, env.clock.now()]);
+      await exec(env.ctx.pool, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', '{}', ?)`, [chat, env.clock.now()]);
+      await cancelInitiative(env.ctx, key);
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chat_actions WHERE id = ?', [id])).toMatchObject({ state: 'failed' });
+      expect(await queryOne(env.ctx.pool, `SELECT id FROM chat_commands WHERE chat_id = ? AND kind = 'host' AND taken_at IS NULL`, [chat])).toBeFalsy();
+      const sends = Number((await queryOne(env.ctx.pool, `SELECT COUNT(*) AS n FROM chat_commands WHERE chat_id = ? AND kind = 'send' AND taken_at IS NULL`, [chat]))!.n);
+      await finishHostAction(env.ctx, id, true, 'Done.');
+      await notifyOperator(env.ctx, chat, 'x', '[Triglav] x');
+      expect(Number((await queryOne(env.ctx.pool, `SELECT COUNT(*) AS n FROM chat_commands WHERE chat_id = ? AND kind = 'send' AND taken_at IS NULL`, [chat]))!.n)).toBe(sends);
+      expect(await queryOne(env.ctx.pool, 'SELECT state FROM chats WHERE id = ?', [chat])).toMatchObject({ state: 'stopped' });
+      await expect(tx(env.ctx, (conn) => placeAction(conn, env.ctx, chat, 'mark_pr_ready', {}, 'Ready.', undefined))).rejects.toThrow(/cancelled/);
+    });
+
+    it('does not queue a wake for an answered open decision once the project is cancelled', async () => {
+      const key = await room();
+      await cancelInitiative(env.ctx, key);
+      const id = String((await queryOne(env.ctx.pool, 'SELECT id FROM initiatives WHERE `key` = ?', [key]))!.id);
+      await tx(env.ctx, (conn) => wakeForOpenAnswer(conn, env.ctx, id, 'O-x', 'closed'));
+      expect((await queryOne(env.ctx.pool, 'SELECT architect_wake_pending FROM initiatives WHERE `key` = ?', [key]))!.architect_wake_pending).toBeNull();
+    });
+
+    it('expires pending design revisions and the Architect\'s Confirm cards through their own close step', async () => {
+      const key = await room();
+      const i = await initiativeByKey(env.ctx.pool, key);
+      const chat = String(i.chat_id);
+      const placed = await tx(env.ctx, async (conn) => {
+        const rev = await storeRevision(conn, env.ctx, i.id, [{ op: 'remove', id: 'D2' }], 'Drops D2.');
+        const card = await placeAction(conn, env.ctx, chat, 'apply_design_revision', { revision_id: rev.id }, 'Drop D2', undefined);
+        const lone = await storeRevision(conn, env.ctx, i.id, [{ op: 'update', id: 'CP-A', set: { steps: ['Other'] } }], 'Changes the steps.');
+        return { rev, card, lone };
+      });
+      await cancelInitiative(env.ctx, key);
+      expect((await queryOne(env.ctx.pool, 'SELECT state FROM chat_actions WHERE id = ?', [placed.card.id]))!.state).toBe('expired');
+      expect((await queryOne(env.ctx.pool, 'SELECT state FROM initiative_revisions WHERE id = ?', [placed.rev.id]))!.state).toBe('expired');
+      expect((await queryOne(env.ctx.pool, 'SELECT state FROM initiative_revisions WHERE id = ?', [placed.lone.id]))!.state).toBe('expired');
+    });
+
+    it('queues no wake when the cancel closes a blocker under an open escalation, and no flush or digest follows', async () => {
+      const key = await room();
+      const s = await staff();
+      const a = await startAndRegister(s, key, 'a');
+      const chat = await chatOf(key);
+      const ini = await idOf(key);
+      const blocker: any = await raiseBlocker(env.ctx, s, { jobId: a.job_id, kind: 'external', requestedDecision: 'Which account?', unblockCondition: 'It is chosen.' });
+      await escalate(env.ctx, ini, { job_id: a.job_id, blocker_id: blocker.blocker_id, question: 'Which account?', recommendation: 'Use the team account.', why_client: 'It is a cost.', checked: 'D1' });
+      env.clock.advance(ARCHITECT_WAKE_MS / 1000 + 1);
+      const before = (await sendsOf(chat)).length;
+      await cancelInitiative(env.ctx, key);
+      expect(await sendsOf(chat)).toHaveLength(before);
+      expect(await queryOne(env.ctx.pool, 'SELECT architect_wake_pending FROM initiatives WHERE `key` = ?', [key])).toEqual({ architect_wake_pending: null });
+      // A later event of a cancelled job, a flush and the daily digest all leave the Architect alone.
+      await tx(env.ctx, (conn) => routeToArchitect(conn, env.ctx, { type: 'delivery.reported', jobId: a.job_id, threadId: null, actor: 'x', payload: { pr_url: 'https://github.com/acme/app/pull/9' } }));
+      await exec(env.ctx.pool, 'UPDATE initiatives SET architect_digest_at = NULL, architect_woken_at = NULL WHERE id = ?', [ini]);
+      await digestArchitects(env.ctx);
+      await flushArchitectWakes(env.ctx);
+      expect(await sendsOf(chat)).toHaveLength(before);
+    });
+
+    it('refuses a retry of a failed start, a start, and a message to the Architect while cancelled, and Restore allows them again', async () => {
+      const key = await room();
+      const failed = await start(key, 'd');
+      await runLaunch(failed.request_id, 'failed: could not start');
+      const chat = await chatOf(key);
+      await cancelInitiative(env.ctx, key);
+      await expect(retryJobRequest(env.ctx, failed.request_id)).rejects.toThrow(/archived/);
+      await expect(startCard(env.ctx, key, 'a', 1)).rejects.toThrow(/archived/);
+      await expect(sendChatMessage(env.ctx, chat, { text: 'hello' }, 'architect')).rejects.toThrow(/cancelled/);
+      await expect(markGate(env.ctx, key, 'b', 'merged:a', 'by hand')).rejects.toThrow(/archived/);
+      expect(await restoreInitiative(env.ctx, key)).toMatchObject({ status: 'active' });
+      expect(await queryOne(env.ctx.pool, 'SELECT cancel_reason, cancelled_at FROM initiatives WHERE `key` = ?', [key])).toEqual({ cancel_reason: null, cancelled_at: null });
+      await expect(sendChatMessage(env.ctx, chat, { text: 'hello' }, 'architect')).resolves.toMatchObject({ ok: true });
+      await expect(start(key, 'a')).resolves.toMatchObject({ request_id: expect.any(String) });
+    });
+
+    it('restore keeps the cancelled jobs cancelled and auto mode off', async () => {
+      const { key, a } = await busyRoom();
+      await setAutoMode(env.ctx, key, true);
+      await cancelInitiative(env.ctx, key);
+      await restoreInitiative(env.ctx, key);
+      expect(await jobStatus(a.job_id)).toBe('cancelled');
+      expect((await autoModeOf(env.ctx.pool, env.ctx, await idOf(key))).on).toBe(false);
+    });
+
+    it('leaves a cancelled project out of the lists unless asked, and counts it', async () => {
+      const keep = await room();
+      const gone = await room();
+      await cancelInitiative(env.ctx, gone);
+      const keys = (l: { initiatives: any[] }) => l.initiatives.map((x) => x.key);
+      const plain = await listInitiatives(env.ctx);
+      expect(keys(plain)).toContain(keep);
+      expect(keys(plain)).not.toContain(gone);
+      expect(plain.cancelled).toBeGreaterThanOrEqual(1);
+      expect(keys(await listInitiatives(env.ctx, true))).toContain(gone);
+      expect((await initiativeSummaries(env.ctx)).map((x) => x.key)).not.toContain(gone);
+      expect((await initiativeSummaries(env.ctx, true)).find((x) => x.key === gone)).toMatchObject({ status: 'archived' });
+      expect((await initiativeInbox(env.ctx)).map((g) => g.key)).not.toContain(gone);
+      expect(await initiativeInbox(env.ctx, gone)).toEqual([]);
+    });
+
+    it('needs the Client session on all three routes, and works with it', async () => {
+      const key = await room();
+      const app = buildServer(env.ctx, { ...(await testServerKeys()), webDir: '/nonexistent' });
+      try {
+        for (const [method, url] of [['GET', `/api/initiatives/${key}/cancel-preview`], ['POST', `/api/initiatives/${key}/cancel`], ['POST', `/api/initiatives/${key}/restore`]] as const) {
+          expect((await app.inject({ method, url, payload: method === 'POST' ? {} : undefined })).statusCode, url).toBe(401);
+        }
+        expect(await statusOf(key)).toBe('active');
+        const client = asClient(app, await loginCookie(app));
+        expect((await client.inject({ method: 'GET', url: `/api/initiatives/${key}/cancel-preview` })).json()).toMatchObject({ jobs: [], starting: [] });
+        expect((await client.inject({ method: 'POST', url: `/api/initiatives/${key}/cancel`, payload: { reason: 'Done here', jobs: [], starts: [] } })).json()).toMatchObject({ status: 'archived' });
+        expect((await client.inject({ method: 'GET', url: `/api/initiatives/${key}` })).json().initiative).toMatchObject({ status: 'archived', cancel_reason: 'Done here' });
+        expect((await client.inject({ method: 'POST', url: `/api/initiatives/${key}/restore`, payload: {} })).json()).toMatchObject({ status: 'active' });
+      } finally {
+        await app.close();
+      }
     });
   });
 });

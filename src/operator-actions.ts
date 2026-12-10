@@ -275,7 +275,7 @@ const chatKindOf = async (conn: Parameters<typeof queryOne>[0], chatId: string) 
   return c.kind as string;
 };
 
-const publishAction = async (ctx: Ctx, actionId: string) => {
+export const publishAction = async (ctx: Ctx, actionId: string) => {
   const a = (await queryOne(ctx.pool, `SELECT id, chat_id, kind, summary, reason, state, result, auto, created_at FROM chat_actions WHERE id = ?`, [actionId]))!;
   const { chat_id, ...action } = a;
   publish(chat_id, { type: 'action', action: { ...action, auto: Number(action.auto) === 1 } as ChatAction });
@@ -298,6 +298,9 @@ export async function proposeAction(ctx: Ctx, chatId: string, kind: string, rawA
  * `summary` written from the database. Call announceAction after the commit.
  */
 export async function placeAction(conn: Conn, ctx: Ctx, chatId: string, kind: string, args: unknown, summary: string, reason: string | undefined) {
+  // A cancelled project's Architect gets no new Confirm card (an Architect turn still running at the cancel may try).
+  const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ?`, [chatId]);
+  if (ini && ini.status !== 'active') throw conflict('This project is cancelled, so it takes no new request.');
   const open = await queryOne(conn, `SELECT COUNT(*) AS n FROM chat_actions WHERE chat_id = ? AND state = 'pending'`, [chatId]);
   if (Number(open?.n) >= MAX_PENDING) throw conflict(`${MAX_PENDING} requests already wait for the Client. Ask them to answer those first.`);
   const id = newId('act');
@@ -317,6 +320,10 @@ export async function runAutoAction(ctx: Ctx, chatId: string, kind: string, args
   const def = ARCHITECT_ACTIONS[kind];
   if (!def?.host) throw invalid(`${kind} does not run in auto mode.`);
   const placed = await tx(ctx, async (conn) => {
+    // The initiative row is locked and read before the check, as the project cancel locks it, so a cancel that commits
+    // first is seen here and one that comes later waits: gh pr ready never runs for a project the Client cancelled.
+    const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? FOR UPDATE`, [chatId]);
+    if (ini && ini.status !== 'active') throw conflict('This project is cancelled, so nothing is run for it.');
     await check(conn);
     const id = newId('act');
     const text = short(summary, CONFIRM_SUMMARY_MAX);
@@ -394,7 +401,19 @@ export async function decideAction(ctx: Ctx, chatId: string, actionId: string, d
     return { ok: true };
   }
   if (def.host) {
-    await tx(ctx, (conn) => exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', ?, ?)`, [chatId, JSON.stringify({ action_id: actionId, ...def.host!(args) }), ctx.clock.now()]));
+    await tx(ctx, async (conn) => {
+      // A project cancelled since the click: the card is failed (the cancel already did, or does here) and nothing is queued.
+      // The initiative row is locked first, as the cancel locks it, then the card.
+      const ini = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? FOR UPDATE`, [chatId]);
+      const card = await queryOne(conn, `SELECT state FROM chat_actions WHERE id = ? FOR UPDATE`, [actionId]);
+      if (ini && ini.status !== 'active') {
+        if (card?.state === 'running') await exec(conn, `UPDATE chat_actions SET state = 'failed', result = 'The project was cancelled before this ran.' WHERE id = ?`, [actionId]);
+        return;
+      }
+      if (card?.state !== 'running') return;
+      await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, created_at) VALUES (?, 'host', ?, ?)`, [chatId, JSON.stringify({ action_id: actionId, ...def.host!(args) }), ctx.clock.now()]);
+    });
+    await publishAction(ctx, actionId);
     return { ok: true };
   }
   try {

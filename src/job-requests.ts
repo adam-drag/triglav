@@ -12,7 +12,7 @@ import { assertNoSecrets, conflict, forbidden, invalid, newId, notFound } from '
 import { ownerIsLive, type Agent } from './agents.ts';
 import { lockJob, reassignStaffIn } from './jobs.ts';
 import type { StaffAccess } from './claude-args.ts';
-import { assertRetryStillReady } from './initiative-jobs.ts';
+import { assertRetryStillReady, lockInitiativeOfStart } from './initiative-jobs.ts';
 
 export const REQUEST_MODES = ['link', 'prompt'] as const;
 export type RequestMode = (typeof REQUEST_MODES)[number];
@@ -432,6 +432,8 @@ export async function retryJobRequest(ctx: Ctx, id: string) {
   // One transaction: the new request, its retry_of link and the dismissal of the failed one land together, so a crash
   // cannot leave a card with two live starts, or with a retry that no card can find.
   return tx(ctx, async (conn) => {
+    // Initiative first, then the request: the order Start and the project cancel use.
+    await lockInitiativeOfStart(conn, id);
     const r = await queryOne(conn, `SELECT * FROM job_requests WHERE id = ? FOR UPDATE`, [id]);
     if (!r) throw notFound(`Job request ${id}`);
     if (r.status !== 'failed') throw conflict(`Job request ${id} did not fail, so it is not retried.`);

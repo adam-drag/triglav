@@ -58,13 +58,17 @@ async function ask(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, t
  * `toOperator` starts with [Triglav], so the Operator can tell it from the Client's own words.
  */
 export async function notifyOperator(ctx: Ctx, chatId: string, visible: string, toOperator: string) {
-  const { message, cleared } = await tx(ctx, async (conn) => {
+  const { message, cleared, cancelled } = await tx(ctx, async (conn) => {
     const m = await addMessage(conn, ctx, chatId, 'system', visible);
+    // A cancelled project's Architect stays stopped: the Client still sees the news, but nothing is sent to it.
+    const cancelled = await queryOne(conn, `SELECT i.id FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ? AND i.status <> 'active'`, [chatId]);
+    if (cancelled) return { message: m, cleared: false, cancelled: true };
     const cleared = await queueSend(conn, ctx, chatId, toOperator);
     await exec(conn, `UPDATE chats SET state = 'working' WHERE id = ?`, [chatId]);
-    return { message: m, cleared };
+    return { message: m, cleared, cancelled: false };
   });
   publish(chatId, { type: 'message', message });
+  if (cancelled) return;
   if (cleared) publishReplies(chatId, null);
   publish(chatId, { type: 'state', state: 'working' });
 }
@@ -100,6 +104,11 @@ export type ChatKind = 'operator' | 'architect';
 async function chatOfKind(conn: Parameters<typeof exec>[0], chatId: string, kind: ChatKind, lock = false) {
   if (!(await queryOne(conn, `SELECT id FROM chats WHERE id = ? AND kind = ?${lock ? ' FOR UPDATE' : ''}`, [chatId, kind]))) throw notFound(`Chat ${chatId}`);
 }
+/** A cancelled project's Architect chat can be read but not written to; Restore makes it writable again. */
+async function assertProjectActive(conn: Parameters<typeof exec>[0], chatId: string) {
+  const i = await queryOne(conn, `SELECT i.status FROM chats c JOIN initiatives i ON i.id = c.initiative_id WHERE c.id = ?`, [chatId]);
+  if (i && i.status !== 'active') throw conflict('This project is cancelled, so the Architect is not asked anything. Restore the project to write to it again.');
+}
 export const assertChatKind = (ctx: Ctx, chatId: string, kind: ChatKind) => chatOfKind(ctx.pool, chatId, kind);
 
 /** The Client's message to a chat. Images are accepted in the Architect's chat only; the Operator's text stays strict. */
@@ -109,6 +118,7 @@ export async function sendChatMessage(ctx: Ctx, chatId: string, input: { text: s
   const text = cleanText(input.text, images.length > 0);
   const { message, cleared } = await tx(ctx, async (conn) => {
     await chatOfKind(conn, chatId, kind, true);
+    if (kind === 'architect') await assertProjectActive(conn, chatId);
     return ask(conn, ctx, chatId, text, images);
   });
   publish(chatId, { type: 'message', message });
@@ -126,6 +136,7 @@ export const ALREADY_ASKED = 'The Architect has already been asked. Write to it 
 export async function sendFirstMessage(ctx: Ctx, chatId: string, text: string) {
   const { message, cleared } = await tx(ctx, async (conn) => {
     await chatOfKind(conn, chatId, 'architect', true);
+    await assertProjectActive(conn, chatId);
     if (await queryOne(conn, `SELECT id FROM chat_messages WHERE chat_id = ? LIMIT 1`, [chatId])) throw conflict(ALREADY_ASKED);
     return ask(conn, ctx, chatId, text);
   });

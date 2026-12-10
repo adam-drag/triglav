@@ -269,8 +269,9 @@ export async function createInitiativeFromReport(ctx: Ctx, jobId: string, raw: u
 export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github: string | null) {
   const next = githubOf(github, `Repository ${slug}: The GitHub repository`) ?? null;
   return tx(ctx, async (conn) => {
-    const r = await queryOne(conn, 'SELECT id, repos, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
+    const r = await queryOne(conn, 'SELECT id, status, repos, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
     if (!r) throw notFound(`Initiative ${key}`);
+    if (r.status !== 'active') throw conflict(`Initiative ${key} is ${r.status}.`);
     const repos = parseJson<Repo[]>(r.repos);
     const at = repos.find((x) => x.slug === slug);
     if (!at) throw notFound(`Repository ${slug} of initiative ${key}`);

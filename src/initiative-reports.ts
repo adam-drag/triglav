@@ -38,6 +38,7 @@ export async function linkReport(ctx: Ctx, key: string, jobId: string) {
 export async function unlinkReport(ctx: Ctx, key: string, jobId: string) {
   return tx(ctx, async (conn) => {
     const i = await initiativeByKey(conn, key);
+    if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}.`);
     const res = await exec(conn, 'DELETE FROM initiative_reports WHERE job_id = ? AND initiative_id = ?', [jobId, i.id]);
     if (res.affectedRows !== 1) throw notFound(`Report ${jobId} is not linked to ${i.key}.`);
     return { job_id: jobId, initiative: i.key };

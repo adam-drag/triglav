@@ -108,7 +108,7 @@ async function queueForJob(conn: Conn, ctx: Ctx, jobId: string, ref: Ref, actor:
   // A delivery of a split's subjob wakes the parent card's Architect; every other kind keeps the job's own card.
   const link = ref.kind === 'delivered' ? await cardOfJobOrParent(conn, jobId) : await cardOfJob(conn, jobId);
   if (!link) return;
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_agent_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [link.initiative_id]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_agent_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [link.initiative_id]);
   if (!i || !i.chat_id) return;
   // The Architect's own blockers (escalate) and its own answers do not wake it.
   if (actor !== null && actor === i.architect_agent_id) return;
@@ -119,7 +119,7 @@ async function queueForJob(conn: Conn, ctx: Ctx, jobId: string, ref: Ref, actor:
 
 /** A refused quote check: the Architect is woken with the answer id and the reason. Runs in the refusing transaction. */
 export async function routeRefusedAnswer(conn: Conn, ctx: Ctx, a: { initiativeId: string; jobId: string; answerId: string; reason: string }) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [a.initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [a.initiativeId]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'refused_answer', job_id: a.jobId, thread_id: null, blocker_id: null, excerpt: a.reason.slice(0, EXCERPT_MAX), answer_id: a.answerId });
 }
@@ -129,7 +129,7 @@ export async function routeRefusedAnswer(conn: Conn, ctx: Ctx, a: { initiativeId
  * to look at the open blockers. Runs in the switch's transaction. The ref names no job (job_id is empty).
  */
 export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
   if (!i || !i.chat_id || pendingOf(i.architect_wake_pending).some((r) => r.kind === 'auto_mode')) return;
   await queueRef(conn, ctx, i, { kind: 'auto_mode', job_id: '', thread_id: null, blocker_id: null, excerpt: '' });
 }
@@ -139,7 +139,7 @@ export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string
  * reads the file with read_figma. Runs in the check's transaction. The ref names no job (job_id is empty).
  */
 export async function wakeForFigmaChange(conn: Conn, ctx: Ctx, initiativeId: string, lastModified: string) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'figma_changed', job_id: '', thread_id: null, blocker_id: null, excerpt: lastModified.slice(0, 40) });
 }
@@ -149,13 +149,15 @@ export async function wakeForFigmaChange(conn: Conn, ctx: Ctx, initiativeId: str
  * through the batch, so a walk of several answers is one turn. Runs in the answer's transaction.
  */
 export async function wakeForOpenAnswer(conn: Conn, ctx: Ctx, initiativeId: string, blockId: string, closed: string) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'open_answer', job_id: '', thread_id: null, blocker_id: null, excerpt: closed.slice(0, 1000), block_id: blockId });
 }
 
 /** Sends the question now when the interval is over, or holds it in the pending batch. */
 async function queueRef(conn: Conn, ctx: Ctx, i: Row, ref: Ref) {
+  // A cancelled project's Architect is not woken, not even by the jobs its cancel closes in its own transaction.
+  if (i.status !== 'active') return;
   const now = ctx.clock.now();
   const refs = [...pendingOf(i.architect_wake_pending), ref].slice(-MAX_REFS);
   const due = !i.architect_woken_at || now.getTime() - new Date(i.architect_woken_at as Date).getTime() >= ARCHITECT_WAKE_MS;
@@ -331,8 +333,8 @@ export async function flushArchitectWakes(ctx: Ctx) {
   );
   for (const { id } of waiting) {
     await tx(ctx, async (conn) => {
-      const i = await queryOne(conn, 'SELECT id, chat_id, architect_wake_pending, architect_woken_at FROM initiatives WHERE id = ? FOR UPDATE', [id]);
-      if (!i || !i.architect_wake_pending || !i.chat_id) return;
+      const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_wake_pending, architect_woken_at FROM initiatives WHERE id = ? FOR UPDATE', [id]);
+      if (!i || i.status !== 'active' || !i.architect_wake_pending || !i.chat_id) return;
       if (i.architect_woken_at && now.getTime() - new Date(i.architect_woken_at as Date).getTime() < ARCHITECT_WAKE_MS) return;
       await wakeNow(conn, ctx, String(i.id), String(i.chat_id), pendingOf(i.architect_wake_pending));
     });
@@ -435,7 +437,7 @@ export async function failPrRead(conn: Conn, ctx: Ctx, launchId: string, reason:
 }
 
 async function wakeForRead(conn: Conn, ctx: Ctx, r: Row) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [r.initiative_id]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [r.initiative_id]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'merged_pr', job_id: String(r.job_id), thread_id: null, blocker_id: null, excerpt: '', read_id: String(r.id) });
 }
@@ -459,7 +461,7 @@ export async function digestArchitects(ctx: Ctx) {
   );
   for (const { id } of due) {
     await tx(ctx, async (conn) => {
-      const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending, architect_digest_at FROM initiatives WHERE id = ? FOR UPDATE', [id]);
+      const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending, architect_digest_at FROM initiatives WHERE id = ? FOR UPDATE', [id]);
       if (!i || !i.chat_id) return;
       if (i.architect_digest_at && now.getTime() - new Date(i.architect_digest_at as Date).getTime() < DIGEST_MS) return;
       await exec(conn, 'UPDATE initiatives SET architect_digest_at = ? WHERE id = ?', [now, id]);

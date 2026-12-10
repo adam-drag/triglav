@@ -332,6 +332,12 @@ export async function recordJobDecision(conn: Conn, ctx: Ctx, jobId: string, by:
   await emit(conn, ctx, { type: 'decision.recorded', jobId, threadId, actor: by, payload: { body } });
 }
 
+/** Cancels a job and its subjobs as the job page's Cancel does, in the caller's transaction. A closed job is left alone. */
+export async function cancelJobTreeIn(conn: Conn, ctx: Ctx, jobId: string, actor: string, reason: string) {
+  const job = await lockJob(conn, jobId);
+  if (!CLOSED.includes(job.status)) await cancelJobTree(conn, ctx, job, actor, reason);
+}
+
 async function cancelJobTree(conn: Conn, ctx: Ctx, job: Row, actor: string, reason: string) {
   const ids = [job.id, ...(await query(conn, `SELECT id FROM jobs WHERE parent_job_id = ?`, [job.id])).map((r) => r.id as string)];
   for (const id of ids) {
