@@ -7,7 +7,7 @@ import type { ToolAnnotations } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { authenticate, controlFor, endSession, listAgents, markWaiting, registerAgent, ROLES, type Agent } from './agents.ts';
 import { BLOCKER_KINDS, raiseBlocker, RELEASE_NOTES_MAX, resolveBlocker, openDecisions, adviseDecision } from './blockers.ts';
-import { askQuestion, awaitQuestion, fileDissent, listBoard, MESSAGE_TYPES, openObjections, postMessage, PRIORITIES, readThread, recordDecision, requestStaffSynthesis, STANCES } from './board.ts';
+import { ANNOUNCEMENT_KINDS, askQuestion, awaitQuestion, fileDissent, listBoard, MESSAGE_TYPES, openObjections, postMessage, PRIORITIES, readThread, recordDecision, requestStaffSynthesis, STANCES } from './board.ts';
 import { POLICY, type Ctx } from './context.ts';
 import { exec, queryOne } from './db.ts';
 import { confirmDelivery, reportDelivery } from './delivery.ts';
@@ -527,7 +527,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   agentTool(
     'post_message',
-    'Post on a job board: discussion, reply, proposal, or progress. Any stance other than "inform" needs a reason. Owning Staff may mark a reply on a timed question as intended_decision.',
+    'Post on a job board: discussion, reply, proposal, progress, or announcement (Senior only: work out loud, no reply expected, never wait; needs announcement_kind pickup or decision; at most 10 per assignment). Any stance other than "inform" needs a reason. Owning Staff may mark a reply on a timed question as intended_decision.',
     {
       job_id: z.string().optional(),
       thread_id: z.string().optional(),
@@ -544,6 +544,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       in_reply_to: z.number().int().optional(),
       mentions: z.array(z.string()).optional().describe('Agent ids to notify. Add "client" only when the Client must read this (Staff, Senior and reviewer only); it lands in their inbox and notifies them.'),
       intended_decision: z.boolean().optional(),
+      announcement_kind: z.enum(ANNOUNCEMENT_KINDS).optional().describe('Required for type "announcement": pickup (your plan when you start) or decision (a choice that changes approach, contract, data or user-visible behaviour).'),
       request_id: requestId,
     },
     WRITE,
@@ -559,6 +560,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         inReplyTo: a.in_reply_to,
         mentions: a.mentions,
         intendedDecision: a.intended_decision,
+        announcementKind: a.announcement_kind,
         requestId: a.request_id,
       }),
   );
