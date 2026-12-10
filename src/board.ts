@@ -197,7 +197,8 @@ export async function postMessageTx(conn: PoolConnection, ctx: Ctx, author: Auth
     const parent = await queryOne(conn, `SELECT id FROM messages WHERE id = ? AND thread_id = ?`, [input.inReplyTo, threadId]);
     if (!parent) throw invalid(`Message ${input.inReplyTo} is not in thread ${threadId}.`);
   }
-  // An announcement has its own cap per assignment and asks for no answer, so the unanswered-messages rule skips it.
+  // An announcement has its own cap per assignment and asks for no answer, so the unanswered-messages rule skips it (and skips
+  // the author's own announcements when it counts, but another agent's announcement still counts as a post in between).
   if (author.kind === 'agent' && input.type !== 'announcement') await enforceReplyCap(conn, threadId, author.agent.id);
   const now = ctx.clock.now();
   // An announcement needs a live implement assignment of this Senior on the thread's job, and at most MAX_ANNOUNCEMENTS per
@@ -210,6 +211,8 @@ export async function postMessageTx(conn: PoolConnection, ctx: Ctx, author: Auth
       [thread.job_id, author.agent.id, now],
     );
     if (!held) throw forbidden('An announcement needs a live assignment of yours on this job.');
+    // On a timed question's thread it would count as a timely reply and make a Staff decision look reviewed.
+    if (question || thread.kind !== 'discussion') throw invalid('Post an announcement on a discussion thread of the job (the General thread), not on a question.');
     announcementAssignment = held.id as string;
     const used = await queryOne(conn, `SELECT COUNT(*) AS n FROM messages WHERE announcement_assignment = ?`, [announcementAssignment]);
     if (Number(used?.n ?? 0) >= MAX_ANNOUNCEMENTS) throw conflict(`This assignment already posted ${MAX_ANNOUNCEMENTS} announcements. Keep the next choice in report_progress.`);
@@ -337,7 +340,7 @@ export async function markInboxSeen(ctx: Ctx, ids?: number[]) {
 
 /** Counts messages in a row: a post by the Client or another agent resets the count. */
 async function enforceReplyCap(conn: Conn, threadId: string, agentId: string) {
-  const recent = await query(conn, `SELECT author FROM messages WHERE thread_id = ? AND type <> 'announcement' ORDER BY id DESC LIMIT ${POLICY.maxRepliesPerThread}`, [threadId]);
+  const recent = await query(conn, `SELECT author FROM messages WHERE thread_id = ? AND NOT (type = 'announcement' AND author = ?) ORDER BY id DESC LIMIT ${POLICY.maxRepliesPerThread}`, [threadId, agentId]);
   if (recent.length === POLICY.maxRepliesPerThread && recent.every((m) => m.author === agentId)) {
     throw conflict(`You already posted ${recent.length} messages in a row in this thread and nobody has replied. Stop here until someone else posts.`);
   }

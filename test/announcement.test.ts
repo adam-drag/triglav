@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
-import { MAX_ANNOUNCEMENTS, openObjections, postMessage } from '../src/board.ts';
+import { askQuestion, MAX_ANNOUNCEMENTS, openObjections, postMessage } from '../src/board.ts';
 import { exec, query, queryOne } from '../src/db.ts';
 import { readEvents, RESEARCHER_WAKE_TYPES, STAFF_WAKE_TYPES } from '../src/events.ts';
 import { createSpawnTicket, generalThreadId, registerJob, updateJob } from '../src/jobs.ts';
@@ -85,6 +85,27 @@ describe.skipIf(!TEST_DB_URL)('announcements', () => {
     const third = await Promise.allSettled([announce(senior, jobId, { body: 'c' }), announce(senior, jobId, { body: 'd' })]);
     expect(third.filter((x) => x.status === 'fulfilled')).toHaveLength(0);
     await expect(announce(senior, jobId)).rejects.toThrow(/already posted 10/);
+  });
+
+  it('refuses an announcement on a question thread, and lets another agent answer after five of its own posts', async () => {
+    const { staff, senior, jobId, threadId } = await setup();
+    const r = await reg('researcher');
+    const q = await askQuestion(env.ctx, { kind: 'agent', agent: senior }, { jobId, title: 't', summary: 's', question: 'q?', whyItMatters: 'w', waitingWork: 'x', windowSec: 60 });
+    await expect(announce(senior, jobId, { threadId: q.thread_id })).rejects.toThrow(/discussion thread/);
+    for (let i = 0; i < 5; i++) await postMessage(env.ctx, { kind: 'agent', agent: r }, { threadId, type: 'discussion', body: `note ${i}` });
+    const posted = await announce(senior, jobId);
+    await postMessage(env.ctx, { kind: 'agent', agent: r }, { threadId, type: 'reply', stance: 'challenge', reason: 'x', body: 'Issue.', inReplyTo: posted.message_id });
+    void staff;
+  });
+
+  it('gives an announcement its own inbox item next to a mention on the same thread', async () => {
+    const { senior, jobId } = await setup();
+    await exec(env.ctx.pool, `UPDATE researcher_personas SET enabled = 0`);
+    const p = await createPersona(env.ctx, { nickname: `own-${++n}`, focus: 'a', repo_path: '/repo', model: 'gpt-6.1-sol', effort: 'medium' });
+    await announce(senior, jobId);
+    await postMessage(env.ctx, { kind: 'agent', agent: senior }, { jobId, type: 'discussion', body: 'Hi', mentions: [p.agent_id] });
+    const items = await query(env.ctx.pool, `SELECT kind FROM research_inbox WHERE job_id = ? AND persona_id = ? ORDER BY kind`, [jobId, p.id]);
+    expect(items.map((i) => i.kind)).toEqual(['announcement', 'mention']);
   });
 
   it('refuses a secret in the body', async () => {

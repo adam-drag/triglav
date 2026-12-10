@@ -5333,7 +5333,7 @@ function OperatorPage({ chatId, version }: { chatId: string | undefined; version
 function ActivityPage({ version }: { version: number }) {
   const feed = useData<Json[]>('/api/feed', version);
   const [kind, setKind] = useState('all');
-  const items = (feed.data ?? []).filter((f) => kind === 'all' || (kind === 'code' ? f.type === 'artifact.recorded' : kind === 'board' ? ['message.posted', 'question.opened', 'decision.recorded'].includes(f.type) : !['artifact.recorded', 'message.posted', 'question.opened', 'decision.recorded'].includes(f.type)));
+  const items = (feed.data ?? []).filter((f) => kind === 'all' || (kind === 'code' ? f.type === 'artifact.recorded' : kind === 'board' ? ['message.posted', 'announcement.posted', 'question.opened', 'decision.recorded'].includes(f.type) : !['artifact.recorded', 'message.posted', 'question.opened', 'decision.recorded'].includes(f.type)));
   return (
     <Section
       title="Activity"

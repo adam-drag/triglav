@@ -87,7 +87,8 @@ export async function routeToInbox(conn: Conn, ctx: Ctx, e: { id: number; type: 
       if (!took) continue;
     }
     const blockerId = kind === 'client_decision' ? String(e.payload.blocker_id) : null;
-    const key = `${p.id}|${blockerId ?? e.threadId ?? e.id}`;
+    // An announcement has its own item: merged into a mention, a question or a view request on the same thread, the wrong kind and instruction would win.
+    const key = `${p.id}|${blockerId ?? e.threadId ?? e.id}${kind === 'announcement' ? '|announcement' : ''}`;
     const title = await titleOf(conn, kind, e);
     const due = e.payload.deadline_at ? new Date(String(e.payload.deadline_at)) : null;
     // A follow-up on an item that is still new merges into it (a claimed one has no open_key). A Client's request for a view upgrades
