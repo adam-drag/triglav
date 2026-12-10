@@ -120,11 +120,17 @@ export async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: s
  * status and whether or not it is the latest start of its card. Settings changes use it, so none is missed.
  */
 export async function openProjectJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<string[]> {
+  // The whole retry chain of every start (a retry of a retry too), then each request's job and its subjobs.
   const rows = await query(
     conn,
-    `SELECT DISTINCT j.id AS job_id FROM initiative_card_starts c JOIN job_requests r ON r.id = c.request_id OR r.retry_of = c.request_id
+    `WITH RECURSIVE chain (id) AS (
+       SELECT request_id FROM initiative_card_starts WHERE initiative_id = ?
+       UNION
+       SELECT r.id FROM job_requests r JOIN chain c ON r.retry_of = c.id
+     )
+     SELECT DISTINCT j.id AS job_id FROM chain c JOIN job_requests r ON r.id = c.id
        JOIN jobs p ON p.id = r.job_id JOIN jobs j ON (j.id = p.id OR j.parent_job_id = p.id)
-      WHERE c.initiative_id = ? AND j.kind = 'implement' AND j.status NOT IN ('done', 'cancelled') AND j.repo_path = ?`,
+      WHERE j.kind = 'implement' AND j.status NOT IN ('done', 'cancelled') AND j.repo_path = ?`,
     [initiativeId, repoPath],
   );
   return rows.map((r) => String(r.job_id));

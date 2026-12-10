@@ -195,6 +195,22 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       expect(await setRepoBase(env.ctx, key, 'lib', 'develop')).toMatchObject({ changed: true });
     });
 
+    it('is refused while the open job belongs to a retry of a retry of the start', async () => {
+      const key = await room();
+      const r0 = await startJob(key, 'a');
+      const job = String((await queryOne(env.ctx.pool, 'SELECT job_id FROM job_requests WHERE id = ?', [r0]))!.job_id);
+      // Copy the request twice (r1 retries r0, r2 retries r1) and hand the job to the last one.
+      for (const [id, of] of [['req_chain_1', r0], ['req_chain_2', 'req_chain_1']]) {
+        await exec(env.ctx.pool, 'CREATE TEMPORARY TABLE tmp_req AS SELECT * FROM job_requests WHERE id = ?', [r0]);
+        await exec(env.ctx.pool, 'UPDATE tmp_req SET id = ?, retry_of = ?, job_id = NULL', [id, of]);
+        await exec(env.ctx.pool, 'INSERT INTO job_requests SELECT * FROM tmp_req');
+        await exec(env.ctx.pool, 'DROP TEMPORARY TABLE tmp_req');
+      }
+      await exec(env.ctx.pool, 'UPDATE job_requests SET job_id = NULL WHERE id = ?', [r0]);
+      await exec(env.ctx.pool, 'UPDATE job_requests SET job_id = ? WHERE id = ?', [job, 'req_chain_2']);
+      expect(await refusal(setRepoBase(env.ctx, key, 'app', 'develop'))).toMatch(/running in repository app/);
+    });
+
     it('is refused while a deployed check of the repository is queued or running, and allowed when it is finished', async () => {
       const key = await room();
       const i = await rowOf(key);
