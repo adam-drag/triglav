@@ -833,18 +833,22 @@ export async function requestCodeReview(ctx: Ctx, agent: Agent, input: RequestIn
     const reviewId = newId('crv');
     const round = ws.rounds + 1;
     const det = await detectedRuntimes(ctx, conn);
-    const presence = (rt: RuntimeId) => (det.known ? (det.runtimes.find((r) => r.runtime === rt)?.available ?? false) : true);
     const allSeats = panelSeats((await loadPanelConfig(conn)).config);
     // The design lens reads the design of a card. A job no card started has none, so its seat does not run, and the reason is recorded.
     const linked = (await cardStartOfJobOrParent(conn, job.id as string)) !== null;
     const panel = linked ? allSeats : allSeats.filter((s) => s.lens !== 'design');
-    const resolution = resolveSeats({
+    // An old report still says what is installed, so presence follows it. Only a machine that never reported is unknown, and then only the runtimes the panel names count.
+    const presence = (rt: RuntimeId) => (det.reported ? (det.runtimes.find((r) => r.runtime === rt)?.available ?? false) : panel.some((s) => s.runtime === rt));
+    const age = reportAge(det, now);
+    const resolved = resolveSeats({
       panel,
       available: { codex: presence('codex'), 'claude-code': presence('claude-code') },
       models: modelsOf(det),
       codexUsed: await codexUsedNow(conn, now),
       requesterRuntime: agent.runtime,
     });
+    const missing = resolved.ok ? unavailableSeatReason(resolved.seats, presence, age) : null;
+    const resolution: SeatResolution = !resolved.ok ? { ok: false, reason: `${resolved.reason}${age ? ` ${age}` : ''}` } : missing ? { ok: false, reason: missing } : resolved;
     if (resolution.ok && !linked) for (const s of allSeats) if (s.lens === 'design') resolution.dropped.push({ seat: s.seat, reason: 'the job is not on a card of an initiative, so there is no design to read' });
     await exec(
       conn,
@@ -891,8 +895,21 @@ export async function requestCodeReview(ctx: Ctx, agent: Agent, input: RequestIn
 
 const seatView = (s: SeatPlan) => ({ seat: s.seat, kind: s.kind, runtime: s.runtime, family: s.family, model: s.model, effort: s.effort, note: s.note, lens: s.lens ?? null, shadow: !!s.shadow });
 
+/** Set when the runner's report is old: how old, for a failure reason. Empty for a fresh report or none. */
+function reportAge(det: Detected, now: Date): string {
+  if (!det.reported || det.known || !det.checked_at) return '';
+  return `The runner's last report was ${Math.round((now.getTime() - det.checked_at.getTime()) / 60_000)} minutes ago.`;
+}
+
+/** The reason when a resolved seat needs a runtime that is not available, else null. A second check after resolveSeats, so no seat is queued on a CLI the machine lacks. */
+export function unavailableSeatReason(seats: SeatPlan[], presence: (rt: RuntimeId) => boolean, age = ''): string | null {
+  const bad = seats.find((s) => !presence(s.runtime));
+  if (!bad) return null;
+  return `The seat ${bad.seat} needs ${familyOf(bad.runtime) === 'codex' ? 'Codex' : 'Claude Code'}, and the runner did not find it. ${age}`.trim();
+}
+
 function modelsOf(det: Detected): Partial<Record<RuntimeId, string[]>> {
-  if (!det.known) return {};
+  if (!det.reported) return {};
   const out: Partial<Record<RuntimeId, string[]>> = {};
   for (const r of det.runtimes) if (r.available && (r.runtime === 'codex' || r.runtime === 'claude-code')) out[r.runtime] = r.models.map((m) => m.id);
   return out;

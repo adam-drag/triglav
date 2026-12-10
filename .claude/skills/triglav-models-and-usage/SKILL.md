@@ -19,7 +19,7 @@ Verified against the code on 2026-11-17 (the architect role); before that on 202
 ## Detection
 
 - The server cannot see the host. `scripts/runtimes.ts` `detectRuntimes()` runs `claude --version` / `codex --version`; models come from `codex debug models` (visible ones with effort levels) and Claude Code's stream-json `initialize` control reply (`resolvedModel`, `supportedEffortLevels`; no model runs). Cached 1 h per CLI version; an empty answer is not cached.
-- The runner posts to `/api/runner/runtimes` at start and every 5 min. `recordHostRuntimes` replaces the report. `detectedRuntimes().known` is false when there is no report or it is older than 15 min; **unknown changes nothing** (no fallback, no catalog check).
+- The runner posts to `/api/runner/runtimes` at start and every 5 min. `recordHostRuntimes` replaces the report. `detectedRuntimes().known` is false when there is no report or it is older than 15 min; **unknown changes nothing** (no fallback, no catalog check). `detectedRuntimes().reported` is true once the runner has ever reported, fresh or old, and the local code review (`requestCodeReview`) uses it instead of `known`: it follows the last reported availability and model lists, and only a never-reported machine is unknown (see the triglav-code-review skill).
 - `usableRuntime(det, wanted)`: swap only when known, wanted is missing and exactly one other is present.
 - Dropdowns (`ModelPicker` in `web/src/App.tsx`) come from this list; with no list they fall back to text fields. The Arch `openai-codex` 0.153.4 refuses `gpt-6.1-sol`; npm `@openai/codex` 0.162.0 accepts it.
 

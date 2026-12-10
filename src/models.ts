@@ -46,7 +46,8 @@ const REPORT_FRESH_MIN = 15;
 
 /** A model the CLI itself lists, with the efforts it accepts. */
 export type CatalogModel = { id: string; label: string; efforts: string[] };
-export type Detected = { known: boolean; checked_at: Date | null; runtimes: { runtime: string; label: string; available: boolean; version: string | null; models: CatalogModel[] }[] };
+/** `known`: reported within `REPORT_FRESH_MIN`. `reported`: the runner has reported at least once (fresh or old); the lists are then the last reported ones. */
+export type Detected = { known: boolean; reported: boolean; checked_at: Date | null; runtimes: { runtime: string; label: string; available: boolean; version: string | null; models: CatalogModel[] }[] };
 
 /** The runner's report: for each CLI its version and models, or null when it is not on the machine. Replaces the last report. */
 export async function recordHostRuntimes(ctx: Ctx, found: Record<string, { version: string; models: CatalogModel[] } | null>) {
@@ -66,6 +67,7 @@ export async function detectedRuntimes(ctx: Ctx, conn: Conn = ctx.pool): Promise
   const rows = await query(conn, `SELECT runtime, available, version, models, checked_at FROM host_runtimes ORDER BY runtime`);
   const checked = rows.length ? new Date(Math.max(...rows.map((r) => new Date(r.checked_at).getTime()))) : null;
   return {
+    reported: !!checked,
     known: !!checked && ctx.clock.now().getTime() - checked.getTime() < REPORT_FRESH_MIN * 60_000,
     checked_at: checked,
     runtimes: rows.map((r) => ({ runtime: r.runtime as string, label: RUNTIME_LABELS[r.runtime as string] ?? (r.runtime as string), available: !!r.available, version: (r.version as string | null) ?? null, models: parseModels(r.models) })),
