@@ -107,6 +107,11 @@ describe.skipIf(!TEST_DB_URL)('announcements', () => {
     await postMessage(env.ctx, { kind: 'agent', agent: senior }, { jobId, type: 'discussion', body: 'Hi', mentions: [p.agent_id] });
     const items = await query(env.ctx.pool, `SELECT kind FROM research_inbox WHERE job_id = ? AND persona_id = ? ORDER BY kind`, [jobId, p.id]);
     expect(items.map((i) => i.kind)).toEqual(['announcement', 'mention']);
+    // A Client request for the persona's view on the thread gets its own message id; the announcement item has none.
+    await postMessage(env.ctx, { kind: 'client' }, { jobId, type: 'discussion', body: 'View?', mentions: [p.agent_id] });
+    const inbox = await query(env.ctx.pool, `SELECT id, kind FROM research_inbox WHERE job_id = ? AND persona_id = ?`, [jobId, p.id]);
+    expect(inbox.find((i) => i.kind === 'announcement')).toBeTruthy();
+    expect(inbox.find((i) => i.kind === 'view_request')).toBeTruthy();
   });
 
   it('refuses a secret in the body', async () => {

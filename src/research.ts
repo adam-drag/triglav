@@ -374,7 +374,8 @@ export async function getItem(ctx: Ctx, agentId: string, itemId: string) {
       [item.thread_id],
     );
   }
-  if (item.thread_id && item.event_id) {
+  // An announcement is never merged with a Client request for a view (its own item), so it has no message of the Client's to answer.
+  if (item.thread_id && item.event_id && item.kind !== 'announcement') {
     // The Client's latest request for this researcher's view (every Client mention is one) among the events merged into the item,
     // whatever the item's kind.
     // It is the message to answer with in_reply_to. event_id is the last event merged in, which may be another agent's.
