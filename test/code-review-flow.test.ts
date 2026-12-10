@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
 import { raiseBlocker, resolveBlocker } from '../src/blockers.ts';
-import { answerFinding, failReviewRun, getCodeReview, jobReviewsView, recordReviewOutput, requestCodeReview, timeoutReviewRuns } from '../src/code-review.ts';
+import { unavailableSeatReason, answerFinding, failReviewRun, getCodeReview, jobReviewsView, recordReviewOutput, requestCodeReview, timeoutReviewRuns } from '../src/code-review.ts';
 import { exec, query, queryOne } from '../src/db.ts';
 import { readEvents, STAFF_WAKE_TYPES } from '../src/events.ts';
 import { createSpawnTicket, registerJob, updateJob } from '../src/jobs.ts';
@@ -942,6 +942,57 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
       const { senior: s2 } = await setup();
       const r2 = await ask(s2);
       expect(r2.seats.find((s: any) => s.seat === 'lens-integrity')).toMatchObject({ runtime: 'claude-code', model: 'claude-sonnet-5-5', effort: 'low', lens: 'integrity', shadow: true, note: expect.stringContaining('so this lens seat runs claude-sonnet-5-5 low on claude') });
+    });
+  });
+  describe('an old or missing runtimes report', () => {
+    const CLAUDE_ONLY = JSON.stringify({ strong: { runtime: 'claude-code', model: 'claude-opus-5-5', effort: 'high' }, cheap: [{ runtime: 'claude-code', model: 'claude-sonnet-5-5', effort: 'low' }] });
+    const setPanel = (v: string) => exec(env.ctx.pool, `UPDATE settings SET value = ? WHERE name = 'review_panel'`, [v]);
+    const ageReport = (min: number) => exec(env.ctx.pool, `UPDATE host_runtimes SET checked_at = ?`, [new Date(env.clock.now().getTime() - min * 60_000)]);
+    const launchRuntimes = async (reviewId: string) => (await query<{ runtime: string }>(env.ctx.pool, `SELECT l.runtime FROM launches l JOIN code_review_runs r ON r.launch_id = l.id WHERE r.review_id = ?`, [reviewId])).map((r) => r.runtime);
+
+    it('keeps Claude seats when the report is 20 minutes old and says Codex is missing', async () => {
+      await setPanel(CLAUDE_ONLY);
+      await recordHostRuntimes(env.ctx, { codex: null, 'claude-code': { version: '2', models: [{ id: 'claude-opus-5-5', label: 'O', efforts: ['high'] }, { id: 'claude-sonnet-5-5', label: 'S', efforts: ['low'] }] } });
+      await ageReport(20);
+      const { senior } = await setup();
+      const r = await ask(senior);
+      expect(r.status).toBe('running');
+      expect(r.seats.map((s: any) => s.runtime)).toEqual(['claude-code', 'claude-code']);
+      expect(await launchRuntimes(r.review_id)).not.toContain('codex');
+    });
+
+    it('still swaps the strong seat to the other family when a fresh report says both are available', async () => {
+      const { senior } = await setup();
+      await exec(env.ctx.pool, `UPDATE agents SET runtime = 'codex' WHERE id = ?`, [senior.id]);
+      const r = await ask({ ...senior, runtime: 'codex' } as Agent);
+      expect(r.seats.find((s: any) => s.seat === 'strong')).toMatchObject({ runtime: 'claude-code' });
+    });
+
+    it('with no report ever, puts no seat on a runtime the panel does not name', async () => {
+      await setPanel(CLAUDE_ONLY);
+      await exec(env.ctx.pool, `DELETE FROM host_runtimes`);
+      const { senior } = await setup();
+      await exec(env.ctx.pool, `UPDATE agents SET runtime = 'claude-code' WHERE id = ?`, [senior.id]);
+      const r = await ask({ ...senior, runtime: 'claude-code' } as Agent);
+      expect(r.status).toBe('running');
+      expect(r.seats.map((s: any) => s.runtime)).toEqual(['claude-code', 'claude-code']);
+      expect(await launchRuntimes(r.review_id)).toEqual(['claude-code', 'claude-code']);
+    });
+
+    it('fails with the report age when the old report says nothing can run', async () => {
+      await recordHostRuntimes(env.ctx, { codex: null, 'claude-code': null });
+      await ageReport(20);
+      const { senior } = await setup();
+      const r = await ask(senior);
+      expect(r).toMatchObject({ status: 'failed' });
+      expect(r.failure).toMatch(/No reviewer can run.*20 minutes ago/);
+      expect(await query(env.ctx.pool, `SELECT id FROM code_review_runs WHERE review_id = ?`, [r.review_id])).toHaveLength(0);
+    });
+
+    it('names the seat and the runtime when a resolved seat needs a runtime that is not available', () => {
+      const seat = { seat: 'strong', kind: 'strong', runtime: 'codex', family: 'codex', model: 'm', effort: 'high', note: null } as any;
+      expect(unavailableSeatReason([seat], (rt) => rt !== 'codex', 'The runner\'s last report was 20 minutes ago.')).toBe("The seat strong needs codex (codex), and it is not on this machine. The runner's last report was 20 minutes ago.");
+      expect(unavailableSeatReason([seat], () => true)).toBeNull();
     });
   });
 });

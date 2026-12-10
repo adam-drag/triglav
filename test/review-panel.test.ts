@@ -15,6 +15,7 @@ import { asClient, createTestCtx, issue, loginCookie, passGate, TEST_DB_URL, TES
 const seat = (runtime: string, model: string, effort: string) => ({ runtime, model, effort });
 const det = (o: Partial<Detected> = {}): Detected => ({
   known: true,
+  reported: true,
   checked_at: new Date(),
   runtimes: [
     { runtime: 'codex', label: 'Codex', available: true, version: '1', models: [{ id: 'gpt-6.1-sol', label: 'S', efforts: ['low', 'high'] }, { id: 'gpt-6-luna', label: 'L', efforts: ['low'] }] },
