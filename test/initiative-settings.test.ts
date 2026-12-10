@@ -5,7 +5,7 @@ import { exec, parseJson, query, queryOne } from '../src/db.ts';
 import { cancelInitiative, restoreInitiative } from '../src/initiative-cancel.ts';
 import { addRepo, removeRepo, setCap, setRepoBase, setRepoDeploy, setRepoGithub, setTitle } from '../src/initiative-create.ts';
 import { previewStart, startCard } from '../src/initiative-jobs.ts';
-import { getInitiative, importInitiative, initiativeByKey, storeRevision } from '../src/initiatives.ts';
+import { applyRevision, getInitiative, importInitiative, initiativeByKey, storeRevision } from '../src/initiatives.ts';
 import { registerJob } from '../src/jobs.ts';
 import { buildServer } from '../src/server.ts';
 import { finishLaunch, nextLaunch } from '../src/telemetry.ts';
@@ -170,9 +170,17 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       expect(next.prompt).toContain('Base branch: develop');
     });
 
+    it('a Start confirmed against a base that has since changed is refused', async () => {
+      const key = await room();
+      const preview: any = await previewStart(env.ctx, key, 'a');
+      await setRepoBase(env.ctx, key, 'app', 'develop');
+      expect(await refusal(startCard(env.ctx, key, 'a', preview.started_from_version, preview.repo.base))).toMatch(/base branch of repository app changed to develop/);
+      expect(await startCard(env.ctx, key, 'a', preview.started_from_version, 'develop')).toMatchObject({ started_from_version: 1 });
+    });
+
     it('is refused for a bad branch name, an unknown repository and an unchanged value writes nothing', async () => {
       const key = await room();
-      for (const bad of ['', '-x', 'a..b', 'has space', 'x'.repeat(101)]) expect(await refusal(setRepoBase(env.ctx, key, 'app', bad)), bad).toMatch(/Repository app/);
+      for (const bad of ['', '-x', 'a..b', 'has space', 'x'.repeat(101), 'feature/', 'release.lock', 'feature//x']) expect(await refusal(setRepoBase(env.ctx, key, 'app', bad)), bad).toMatch(/Repository app/);
       expect(await refusal(setRepoBase(env.ctx, key, 'nope', 'main'))).toMatch(/not found|Repository nope/i);
       expect(await setRepoBase(env.ctx, key, 'app', 'main')).toMatchObject({ changed: false });
       expect(await logOf(key)).toHaveLength(0);
@@ -199,7 +207,8 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       // The deploy settings and the GitHub slug are read by the check too.
       expect(await refusal(setRepoDeploy(env.ctx, key, 'lib', { workflow: 'd.yml', job: 'ship' }))).toMatch(/deployed check/);
       expect(await refusal(setRepoGithub(env.ctx, key, 'app', 'owner/other'))).toMatch(/deployed check/);
-      expect(await setRepoBase(env.ctx, key, 'spare', 'develop')).toMatchObject({ changed: true });
+      // The gate's source card can be in a third repository, so every repository of the project is held while a check runs.
+      expect(await refusal(setRepoBase(env.ctx, key, 'spare', 'develop'))).toMatch(/deployed check/);
       await exec(env.ctx.pool, `UPDATE launches SET finished_at = ? WHERE id = 'lch_settings_test'`, [env.clock.now()]);
       expect(await setRepoBase(env.ctx, key, 'lib', 'develop')).toMatchObject({ changed: true });
     });
@@ -328,6 +337,18 @@ describe.skipIf(!TEST_DB_URL)('project settings', () => {
       const r = await queryOne(env.ctx.pool, 'SELECT state, base_version FROM initiative_revisions WHERE id = ?', [(rev as any).id ?? (rev as any).revision_id]);
       expect(r).toMatchObject({ state: 'pending', base_version: 1 });
       expect((await logOf(key)).map((l: any) => l.field)).toEqual(['title', 'cap', 'repo_base', 'repo_deploy', 'repo_added', 'repo_removed']);
+    });
+  });
+
+  describe('a pending revision after a repository was removed', () => {
+    it('cannot be confirmed when it moves a card to the removed repository, and an unrelated one still can', async () => {
+      const key = await room();
+      const i = await initiativeByKey(env.ctx.pool, key);
+      const bad: any = await tx(env.ctx, (conn) => storeRevision(conn, env.ctx, i.id, [{ op: 'update', id: 'a', set: { repo: 'spare' } }], 'Moves a to spare.'));
+      await removeRepo(env.ctx, key, 'spare');
+      expect(await refusal(applyRevision(env.ctx, bad.id ?? bad.revision_id))).toMatch(/not in repos|propose it again/);
+      const ok: any = await tx(env.ctx, (conn) => storeRevision(conn, env.ctx, i.id, [{ op: 'update', id: 'a', set: { goal: 'A new goal for a.' } }], 'Changes a.'));
+      expect(await applyRevision(env.ctx, ok.id ?? ok.revision_id)).toMatchObject({ stale: false });
     });
   });
 

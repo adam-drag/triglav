@@ -656,7 +656,10 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.get('/api/initiatives/:key/jobs', async (req) => cardJobs(ctx, keyParam(req)));
   app.get('/api/initiatives/:key/cards/:card/start', async (req) => previewStart(ctx, keyParam(req), cardParam(req)));
   app.post('/api/initiatives/:key/cards/:card/start', async (req) =>
-    startCard(ctx, keyParam(req), cardParam(req), z.object({ started_from_version: z.number().int().positive() }).parse(req.body).started_from_version),
+    {
+      const b = z.object({ started_from_version: z.number().int().positive(), base: z.string().max(300).optional() }).parse(req.body);
+      return startCard(ctx, keyParam(req), cardParam(req), b.started_from_version, b.base);
+    },
   );
   // The Client logs a dismiss of a card's change since its start. A Client route: the Architect cannot dismiss (the session guard).
   app.post('/api/initiatives/:key/cards/:card/dismiss-change', async (req) =>

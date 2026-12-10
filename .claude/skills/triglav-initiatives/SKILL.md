@@ -222,6 +222,8 @@ Room layout: `e2e/room-plan.spec.ts` (Design rows that open, the outline counts 
 - Repository, base, GitHub, add and remove (`repoChanged`) set `chats.restart_pending` and queue one `settings_changed` wake (`wakeForSettings` in `src/architect-wake.ts`; the text is built from checked values and quoted as data); the wake's send carries the restart mark and consumes the flag, a held wake leaves the flag until the next send. Title, cap and deploy do neither. All six emit `initiative.settings_changed`.
 - Tests: `test/initiative-settings.test.ts`, the settings case in `test/public-listener.test.ts`, `e2e/project-settings.spec.ts`.
 
+Review round 1 additions (verified 2026-12-10): base, GitHub and deploy changes are refused while any deployed check of the project is queued or running (the gate's source card can be in a third repository); a base goes through `checkBranch`; base and remove use `openProjectJobs` (every open job and subjob of any start, whatever its parent's status); Start takes the previewed `base` and refuses if it changed; `applyRevision` re-runs `checkRepos`, so a revision that names a removed repository is refused.
+
 ## Cancel and restore a project (card project-cancel, D13; verified 2026-12-08)
 
 - `src/initiative-cancel.ts`: `cancelInitiative`, `restoreInitiative`, `cancelPreview`. Routes `POST /api/initiatives/:key/cancel` (optional `reason`, at most 500 chars, no secrets), `POST .../restore`, `GET .../cancel-preview` are Client-session routes (not in `OPEN_API_ROUTES` or `PUBLIC_OPEN_ROUTES`); no MCP, Architect or Operator tool reaches them. Status `archived` is shown as Cancelled. Migration 074 adds `cancel_reason` and `cancelled_at`.

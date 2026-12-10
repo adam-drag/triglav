@@ -4,12 +4,12 @@ import { ALREADY_ASKED, sendFirstMessage } from './chat.ts';
 import { REPO_NAME, WORKFLOW_FILE } from './gate-check.ts';
 import { wakeForSettings } from './architect-wake.ts';
 import { emit } from './events.ts';
-import { liveCardJobs } from './initiative-jobs.ts';
+import { openProjectJobs } from './initiative-jobs.ts';
 import { tx, type Ctx } from './context.ts';
 import { exec, parseJson, query, queryOne, type Conn } from './db.ts';
 import { checkDoc, DesignError, DOC_FORMAT, MAX_BODY, stable, type Doc } from './design.ts';
 import { initiativeByKey, insertInitiative, keyTaken, RepoSchema, versionOf, type NewInitiative, type Repo } from './initiatives.ts';
-import { checkRepoPath } from './job-requests.ts';
+import { checkBranch, checkRepoPath } from './job-requests.ts';
 import { closeResearchJob, lockJob } from './jobs.ts';
 import { AppError, assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
 
@@ -354,6 +354,16 @@ function checkedRepo(repo: unknown, who: string): Repo {
   }
 }
 
+/** A base branch git accepts (the check a job request applies), refused in the settings' own voice. */
+function branchOf(raw: string, who: string): string {
+  try {
+    return checkBranch(raw);
+  } catch (e) {
+    if (e instanceof AppError) throw invalid(`${who}: ${e.message}`);
+    throw e;
+  }
+}
+
 /** Renames the project. The key, and so the room's address, stays; so does the design document's own title. */
 export async function setTitle(ctx: Ctx, key: string, raw: string) {
   const title = raw.trim();
@@ -403,9 +413,9 @@ export async function setRepoBase(ctx: Ctx, key: string, slug: string, base: str
     const r = await lockSettings(conn, key);
     const repos = parseJson<Repo[]>(r.repos);
     const at = repoIn(repos, slug, key);
-    const next = checkedRepo({ ...at, base: base.trim() }, `Repository ${slug}`).base;
+    const next = checkedRepo({ ...at, base: branchOf(base, `Repository ${slug}`) }, `Repository ${slug}`).base;
     if (next === at.base) return { ok: true, slug, base: next, changed: false };
-    const jobs = await liveCardJobs(conn, String(r.id), at.path);
+    const jobs = await openProjectJobs(conn, String(r.id), at.path);
     if (jobs.length) throw conflict(`A job of this project is running in repository ${slug}, so its base branch cannot change now. Change it when the job is done.`);
     await refuseWhileChecking(conn, String(r.id), at, 'its base branch');
     const before = at.base;
@@ -419,16 +429,16 @@ export async function setRepoBase(ctx: Ctx, key: string, slug: string, base: str
 
 /** A deployed check reads the base, the deploy settings and the GitHub slug when it is picked and again when its output is judged. */
 async function refuseWhileChecking(conn: Conn, initiativeId: string, repo: Repo, what: string) {
-  if (await deployedCheckRunning(conn, initiativeId, repo)) throw conflict(`A deployed check of repository ${repo.slug} is running or waiting to run, so ${what} cannot change now. Try again in a minute.`);
+  if (await deployedCheckRunning(conn, initiativeId)) throw conflict(`A deployed check of this project is running or waiting to run, so ${what} cannot change now. Try again in a minute.`);
 }
 
-/** A deployed gate check of this project in this repository that is queued or running (its launch has not finished). */
-async function deployedCheckRunning(conn: Conn, initiativeId: string, repo: Repo): Promise<boolean> {
+/** A deployed gate check of this project (its source card can be in another repository, so any) that is queued or running (its launch has not finished). */
+async function deployedCheckRunning(conn: Conn, initiativeId: string): Promise<boolean> {
   const row = await queryOne(
     conn,
     `SELECT l.id FROM launches l JOIN initiative_gates g ON g.id = l.run_id
-      WHERE l.kind = 'gate_check' AND l.finished_at IS NULL AND g.initiative_id = ? AND g.gate_key LIKE 'deployed:%' AND (l.cwd = ? OR g.gate_key LIKE ?) LIMIT 1`,
-    [initiativeId, repo.path, `deployed:${repo.slug}:%`],
+      WHERE l.kind = 'gate_check' AND l.finished_at IS NULL AND g.initiative_id = ? AND g.gate_key LIKE 'deployed:%' LIMIT 1`,
+    [initiativeId],
   );
   return row !== undefined;
 }
@@ -482,7 +492,7 @@ export async function addRepo(ctx: Ctx, key: string, raw: unknown, home: string 
     const removed = (await query(conn, `SELECT DISTINCT repo_slug FROM initiative_settings_log WHERE initiative_id = ? AND field = 'repo_removed'`, [r.id])).map((x) => String(x.repo_slug));
     let added: Repo;
     try {
-      [added] = reposOf([{ path: input.path, base: input.base, github: input.github ?? undefined }], home, [...repos.map((x) => x.slug), ...removed]) as [Repo];
+      [added] = reposOf([{ path: input.path, base: branchOf(input.base, 'The new repository'), github: input.github ?? undefined }], home, [...repos.map((x) => x.slug), ...removed]) as [Repo];
     } catch (e) {
       // reposOf names a position; there is one row here, so say which repository it means.
       if (e instanceof AppError) throw invalid(e.message.replace(/^Repository 1: /, 'The new repository: '));
@@ -510,7 +520,7 @@ export async function removeRepo(ctx: Ctx, key: string, slug: string) {
     const v = await versionOf(conn, String(r.id), Number(r.current_version));
     const names = v.doc.blocks.filter((b) => b.kind === 'card' && (b.repo === slug || b.gates.some((g) => g.kind === 'deployed' && g.repo === slug))).map((b) => b.id);
     if (names.length) throw conflict(`Repository ${slug} cannot be removed: card ${names.slice(0, 5).join(', ')}${names.length > 5 ? ' and others' : ''} of the current design names it. Ask the Architect to change the design first.`);
-    if ((await liveCardJobs(conn, String(r.id), at.path)).length) throw conflict(`Repository ${slug} cannot be removed: a job of this project is running in it.`);
+    if ((await openProjectJobs(conn, String(r.id), at.path)).length) throw conflict(`Repository ${slug} cannot be removed: a job of this project is running in it.`);
     await saveRepos(conn, ctx, r, repos.filter((x) => x.slug !== slug));
     await logChange(conn, ctx, String(r.id), 'repo_removed', slug, at, null);
     await repoChanged(conn, ctx, r, `Repository ${slug} was removed.`);

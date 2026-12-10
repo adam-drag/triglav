@@ -1514,7 +1514,7 @@ function CardRow({ k, c, onChanged, compact = false }: { k: string; c: Json; onC
   };
   const startJob = (version: number) =>
     void act.run(async () => {
-      const r = await post<Json>(`${base}/start`, { started_from_version: version });
+      const r = await post<Json>(`${base}/start`, { started_from_version: version, base: (preview?.repo as { base?: string } | null)?.base });
       setPreview(null);
       setStarted(`Started a job from design version ${r.started_from_version}.`);
       onChanged();

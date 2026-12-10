@@ -4,7 +4,7 @@ import { exec, parseJson, query, queryOne, type Conn, type Row } from './db.ts';
 import { applyOps, blockDiff, checkDoc, DesignError, describeRevision, designMarkdown, REPO_SLUG, stable, type Doc, type Block } from './design.ts';
 import { checkpointHash, gateKeyOf } from './card-state.ts';
 import { architectChatInitiative, insertArchitectChat } from './chat.ts';
-import { assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
+import { AppError, assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
 import { REPO_NAME } from './gate-check.ts';
 import { figmaView } from './figma.ts';
 import type { FigmaSourceRecord } from './initiative-figma.ts';
@@ -553,6 +553,12 @@ export async function applyRevision(ctx: Ctx, revisionId: string) {
       applied = applyOps(base.doc, parseJson(r.ops));
     } catch (e) {
       throw designError(e);
+    }
+    // The repositories can change after a revision was proposed (the Settings panel); it must still name only current ones.
+    try {
+      checkRepos(applied.doc, i.repos.map((x) => x.slug));
+    } catch (e) {
+      throw conflict(`${e instanceof AppError ? e.message : 'The revision names a repository that is not in the project.'} Ask the Architect to propose it again.`);
     }
     const version = i.current_version + 1;
     const now = ctx.clock.now();
