@@ -277,6 +277,47 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
     expect(review.seats.find((s: any) => s.seat === seat)).toMatchObject({ status: 'failed', error: expect.stringContaining('uncommitted changes') });
   });
 
+  describe('a seat whose CLI did not start', () => {
+    const seatLaunch = (reviewId: string, runtime: string) =>
+      queryOne(env.ctx.pool, `SELECT l.id, l.run_id FROM launches l JOIN code_review_runs r ON r.launch_id = l.id WHERE r.review_id = ? AND r.runtime = ?`, [reviewId, runtime]) as Promise<any>;
+
+    it('runs the seat once more on the other CLI through a failed launch, and fails it when that CLI does not start either', async () => {
+      const { senior } = await setup();
+      const r = await ask(senior);
+      const app = buildServer(env.ctx, { ...(await testServerKeys()), webDir: '/nonexistent' });
+      const done = (id: string, result: string) => app.inject({ method: 'POST', url: `/api/runner/${id}/done`, headers: { authorization: `Bearer ${TEST_RUNNER_KEY}`, 'content-type': 'application/json' }, payload: JSON.stringify({ result }) });
+      const first = await seatLaunch(r.review_id, 'codex');
+      expect((await done(first.id, 'failed: could not list the MCP servers of Codex: spawn codex ENOENT')).statusCode).toBe(200);
+      const run = await queryOne(env.ctx.pool, `SELECT * FROM code_review_runs WHERE id = ?`, [first.run_id]);
+      expect(run).toMatchObject({ status: 'queued', runtime: 'claude-code', family: 'claude', model: 'claude-opus-5-5', note: expect.stringContaining('runs once more on claude') });
+      const second = await queryOne(env.ctx.pool, `SELECT id FROM launches WHERE run_id = ? AND kind = 'code_review' AND id <> ?`, [first.run_id, first.id]);
+      expect(second).not.toBeNull();
+      expect((await done(second!.id, 'failed: could not start the reviewer: spawn claude ENOENT')).statusCode).toBe(200);
+      await app.close();
+      const review = (await getCodeReview(env.ctx, senior, r.review_id)) as any;
+      expect(review.seats.find((s: any) => s.seat === 'strong')).toMatchObject({ status: 'failed' });
+    });
+
+    it('runs the seat once more when the runner reports that Claude Code did not start, through the output route', async () => {
+      const { senior } = await setup();
+      const r = await ask(senior);
+      const l = await seatLaunch(r.review_id, 'claude-code');
+      await recordReviewOutput(env.ctx, l.id, { code: 1, stdout: '', stderr: 'could not start the reviewer: spawn claude ENOENT', secs: 0 });
+      const run = await queryOne(env.ctx.pool, `SELECT status, runtime, family, model FROM code_review_runs WHERE id = ?`, [l.run_id]);
+      expect(run).toEqual({ status: 'queued', runtime: 'codex', family: 'codex', model: 'gpt-6-luna' });
+      const review = (await getCodeReview(env.ctx, senior, r.review_id)) as any;
+      expect(review.status).toBe('running');
+    });
+
+    it('does not retry a failure that is not about the CLI, such as uncommitted changes', async () => {
+      const { senior } = await setup();
+      const r = await ask(senior);
+      const l = await seatLaunch(r.review_id, 'claude-code');
+      await recordReviewOutput(env.ctx, l.id, { code: 1, stdout: '', stderr: 'fatal: bad revision', secs: 0 });
+      expect(await queryOne(env.ctx.pool, `SELECT status, runtime FROM code_review_runs WHERE id = ?`, [l.run_id])).toEqual({ status: 'failed', runtime: 'claude-code' });
+    });
+  });
+
   it('runs Codex seats on Claude at the budget stop, and fails with a blocker when nothing can run', async () => {
     const { staff, senior, jobId } = await setup();
     await recordCodexBudget(env.ctx.pool, { used: 93, windowMin: 300, resetsAt: new Date(env.clock.now().getTime() + 3_600_000), weekly: 5, weeklyResetsAt: null, at: new Date(env.clock.now().getTime() + 1000) });

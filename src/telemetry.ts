@@ -12,7 +12,7 @@ import { DOCUMENT_AGENT_SQL, inheritDocumentAccess, settleRequestOfLaunch, staff
 import { DOCUMENT_RESUME_PROMPT } from './claude-args.ts';
 import { codexRoleArgs } from './codex-args.ts';
 import { STAFF_CLAUDE_SETTINGS } from './staff-settings.ts';
-import { codeReviewLaunch, failReviewRun } from './code-review.ts';
+import { codeReviewLaunch, didNotStart, failReviewRun, retrySeatOnOtherCli } from './code-review.ts';
 import { finishWorktreeReap, worktreeReapable } from './worktrees.ts';
 import { gateCheckLaunch } from './initiative-jobs.ts';
 import { failQuoteCheck, quoteCheckLaunch } from './architect-answers.ts';
@@ -794,7 +794,10 @@ export async function finishLaunch(ctx: Ctx, id: string, result: string) {
   });
   // A reviewer that did not start (or whose launch failed) will never post output: its seat fails now, not at the timeout.
   // A reviewer that started reports through /review-output instead, so `ok` here changes nothing.
-  if (ended?.kind === 'code_review' && ended.run_id && result.startsWith('failed')) await failReviewRun(ctx, ended.run_id as string, result.slice(0, 500));
+  if (ended?.kind === 'code_review' && ended.run_id && result.startsWith('failed')) {
+    const retried = didNotStart(result) && (await tx(ctx, (conn) => retrySeatOnOtherCli(conn, ctx, ended, result)));
+    if (!retried) await failReviewRun(ctx, ended.run_id as string, result.slice(0, 500));
+  }
 }
 
 /**

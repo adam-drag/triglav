@@ -7,7 +7,7 @@ import { addSeconds, assertNoSecrets, conflict, forbidden, invalid, newId, newSe
 import { createHash } from 'node:crypto';
 import { linearTreeSchema, type LinearIssue, type LinearTree } from './linear.ts';
 import { activeDecisions, systemMessage, type ActiveDecision } from './board.ts';
-import { effectiveRoleModel, startHint } from './models.ts';
+import { detectedRuntimes, effectiveRoleModel, otherRuntimeFor, startHint } from './models.ts';
 import { assertResearchStaff, checkBranch, isLinearUrl, lockRequestForRegistration, staffKindOf } from './job-requests.ts';
 import { clearCheckMarksForJob } from './initiative-jobs.ts';
 import { closeWithEscalations } from './architect-wake.ts';
@@ -477,7 +477,9 @@ export async function createSpawnTicket(ctx: Ctx, agent: Agent, input: { jobId: 
       ...(input.role === 'senior' ? decisionsBlock(await activeDecisions(conn, job.id)) : []),
     ].join('\n');
     const configured = await effectiveRoleModel(ctx, conn, input.role);
-    return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: configured ? startHint(configured) : null };
+    // Not a refusal: when the CLI in `model` does not start, the agent starts this one instead (see its guide card).
+    const fallback = configured ? otherRuntimeFor(await detectedRuntimes(ctx, conn), configured.runtime, input.role) : null;
+    return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: configured ? startHint(configured) : null, fallback };
   });
 }
 
