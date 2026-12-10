@@ -139,7 +139,7 @@ export async function wakeForAutoMode(conn: Conn, ctx: Ctx, initiativeId: string
  * reads the file with read_figma. Runs in the check's transaction. The ref names no job (job_id is empty).
  */
 export async function wakeForFigmaChange(conn: Conn, ctx: Ctx, initiativeId: string, lastModified: string) {
-  const i = await queryOne(conn, 'SELECT id, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
   if (!i || !i.chat_id) return;
   await queueRef(conn, ctx, i, { kind: 'figma_changed', job_id: '', thread_id: null, blocker_id: null, excerpt: lastModified.slice(0, 40) });
 }
