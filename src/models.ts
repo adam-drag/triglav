@@ -87,6 +87,19 @@ export function usableRuntime(det: Detected, wanted: string): string {
 /** The model and effort to use for a role in `runtime`: Triglav's own choice for that CLI. */
 export const fallbackFor = (runtime: string, role: string) => FALLBACK[runtime]?.[role] ?? null;
 
+/**
+ * The other CLI an agent of `role` can start on when `runtime` does not start (Client decision, 2026-12-11): Triglav's own
+ * choice for that CLI, with its model and effort. Null when the other CLI is known to be missing from a fresh report or has
+ * no choice for the role. A stale or missing report does not rule it out: the agent tries it.
+ */
+export function otherRuntimeFor(det: Detected, runtime: string, role: string): { runtime: string; model: string; effort: string } | null {
+  const other = runtime === 'codex' ? 'claude-code' : runtime === 'claude-code' ? 'codex' : null;
+  const fb = other ? fallbackFor(other, role) : null;
+  if (!other || !fb) return null;
+  if (det.known && !(det.runtimes.find((r) => r.runtime === other)?.available ?? false)) return null;
+  return { runtime: other, ...fb };
+}
+
 export type EffectiveRoleModel = RoleModel & { replaces: { runtime: string; model: string; effort: string } | null };
 
 /** What an agent of the role is started with now: the saved setting, or the detected CLI's choice when the saved one is not installed. */

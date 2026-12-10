@@ -247,6 +247,22 @@ describe('choosing the seats', () => {
     expect(r.ok && r.sameFamily).toBe(true);
   });
 
+  it('does not move a Claude strong seat to Codex on a stale report, but does on a fresh one', () => {
+    const claudeStrong: PanelSeat = { seat: 'strong', kind: 'strong', runtime: 'claude-code', model: 'claude-opus-5-5', effort: 'high' };
+    const args = { ...base, panel: [claudeStrong], available: BOTH };
+    const fresh = resolveSeats({ ...args, fresh: true });
+    expect(fresh.ok && fresh.seats.map((s) => s.runtime)).toEqual(['codex']);
+    const stale = resolveSeats({ ...args, fresh: false });
+    expect(stale.ok && stale.seats.map((s) => s.runtime)).toEqual(['claude-code']);
+    expect(stale.ok && stale.seats[0]?.note).toBeNull();
+  });
+
+  it('still moves a Codex seat to Claude Code on a stale report when Codex is missing: a seat that cannot run moves', () => {
+    const codexStrong: PanelSeat = { seat: 'strong', kind: 'strong', runtime: 'codex', model: 'gpt-6.1-sol', effort: 'high' };
+    const r = resolveSeats({ ...base, panel: [codexStrong], available: { codex: false, 'claude-code': true }, fresh: false });
+    expect(r.ok && r.seats.map((s) => s.runtime)).toEqual(['claude-code']);
+  });
+
   it('drops a seat that would run the same model twice', () => {
     const r = resolveSeats({ ...base, available: { codex: false, 'claude-code': true } });
     expect(r.ok && r.seats.map((s) => s.seat)).toEqual(['strong', 'cheap-claude']);

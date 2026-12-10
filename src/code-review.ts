@@ -201,9 +201,13 @@ export function resolveSeats(o: {
   models?: Partial<Record<RuntimeId, string[]>>;
   codexUsed: number;
   requesterRuntime: string | null;
+  /** The runner's report is fresh. Only then does a seat move to the other CLI: a stale report is not trusted to say the other CLI is there. */
+  fresh?: boolean;
 }): SeatResolution {
   const requesterFamily = o.requesterRuntime ? familyOf(o.requesterRuntime) : null;
   const usable = (rt: RuntimeId) => (rt === 'codex' ? o.available.codex && o.codexUsed < CODEX_STOP_PERCENT : o.available['claude-code']);
+  // Only the optional swap of the strong seat needs a fresh report; a seat whose own CLI is missing still moves as before.
+  const swapTo = (rt: RuntimeId) => (o.fresh ?? true) && usable(rt);
   const why = (rt: RuntimeId) => (rt === 'codex' ? (!o.available.codex ? 'Codex is not on this machine' : `Codex is at ${Math.round(o.codexUsed)}% of its window (stop at ${CODEX_STOP_PERCENT}%)`) : 'Claude Code is not on this machine');
   const other = (rt: RuntimeId): RuntimeId => (rt === 'codex' ? 'claude-code' : 'codex');
   const offered = (rt: RuntimeId, model: string) => {
@@ -228,7 +232,7 @@ export function resolveSeats(o: {
         notes.push(`${reason}, so this lens seat runs ${fb.model} ${fb.effort} on ${familyOf(fb.runtime)}`);
         ({ runtime, model, effort } = fb);
       }
-    } else if (s.kind === 'strong' && requesterFamily && familyOf(runtime) === requesterFamily && usable(other(runtime))) {
+    } else if (s.kind === 'strong' && requesterFamily && familyOf(runtime) === requesterFamily && swapTo(other(runtime))) {
       runtime = other(runtime);
       ({ model, effort } = SEAT_FALLBACK.strong[runtime]);
       notes.push(`the Senior runs on ${requesterFamily}, so the strong seat uses ${familyOf(runtime)}`);
@@ -837,7 +841,7 @@ export async function requestCodeReview(ctx: Ctx, agent: Agent, input: RequestIn
     // The design lens reads the design of a card. A job no card started has none, so its seat does not run, and the reason is recorded.
     const linked = (await cardStartOfJobOrParent(conn, job.id as string)) !== null;
     const panel = linked ? allSeats : allSeats.filter((s) => s.lens !== 'design');
-    // An old report still says what is installed, so presence follows it. Only a machine that never reported is unknown, and then only the runtimes the panel names count.
+    // An old report still says what is installed, so presence follows it. Only a machine that never reported is unknown, and then only the runtimes the panel names count. A stale report never starts the optional strong-seat swap (resolveSeats, `fresh`), and a seat whose CLI then fails to start runs once on the other one (retrySeatOnOtherCli).
     const presence = (rt: RuntimeId) => (det.reported ? (det.runtimes.find((r) => r.runtime === rt)?.available ?? false) : panel.some((s) => s.runtime === rt));
     const age = reportAge(det, now);
     const resolved = resolveSeats({
@@ -846,6 +850,7 @@ export async function requestCodeReview(ctx: Ctx, agent: Agent, input: RequestIn
       models: modelsOf(det),
       codexUsed: await codexUsedNow(conn, now),
       requesterRuntime: agent.runtime,
+      fresh: det.known,
     });
     const missing = resolved.ok ? unavailableSeatReason(resolved.seats, presence, age) : null;
     const resolution: SeatResolution = !resolved.ok ? { ok: false, reason: `${resolved.reason}${age ? ` ${age}` : ''}` } : missing ? { ok: false, reason: missing } : resolved;
@@ -983,6 +988,11 @@ export async function recordReviewOutput(ctx: Ctx, launchId: string, out: { code
   await tx(ctx, async (conn) => {
     const run = await queryOne(conn, `SELECT r.* FROM code_review_runs r JOIN launches l ON l.run_id = r.id WHERE l.id = ? AND l.kind = 'code_review' FOR UPDATE`, [launchId]);
     if (!run || !['queued', 'running'].includes(run.status)) return;
+    // The CLI did not start (the runner reports it here, not as a failed launch): the seat runs once more on the other CLI.
+    if (out.code !== 0 && didNotStart(clean(out.stderr))) {
+      const launch = await queryOne(conn, `SELECT * FROM launches WHERE id = ?`, [launchId]);
+      if (launch && (await retrySeatOnOtherCli(conn, ctx, launch, clean(out.stderr)))) return;
+    }
     const review = await queryOne(conn, `SELECT * FROM code_reviews WHERE id = ?`, [run.review_id]);
     const now = ctx.clock.now();
     const secs = Number.isFinite(out.secs) ? Math.min(Math.max(out.secs, 0), 1e6) : null;
@@ -1019,6 +1029,43 @@ export async function failReviewRun(ctx: Ctx, runId: string, reason: string, sta
     await finishRun(conn, run.id, status, ctx.clock.now(), { error: reason });
     await finalizeIfDone(conn, ctx, run.review_id as string);
   });
+}
+
+/** Whether a failure text says the CLI did not start (missing binary, or its MCP list failed), not a problem with the job. */
+export const didNotStart = (text: string) => /ENOENT|could not start the reviewer|could not list the MCP servers/.test(text);
+
+/**
+ * A seat whose CLI did not start runs once more on the other CLI with that CLI's fallback model, so a missing CLI does not
+ * fail the review. Only the first launch of a seat gets this, and only when the other CLI is not known to be missing; a
+ * second failure fails the seat as before. Runs inside the caller's transaction. Returns false when nothing was retried.
+ */
+export async function retrySeatOnOtherCli(conn: Conn, ctx: Ctx, launch: Row, text: string): Promise<boolean> {
+  if (!didNotStart(text) || !launch.run_id) return false;
+  const run = await queryOne(conn, `SELECT * FROM code_review_runs WHERE id = ? FOR UPDATE`, [launch.run_id]);
+  if (!run || !['queued', 'running'].includes(run.status as string)) return false;
+  const launches = await queryOne(conn, `SELECT COUNT(*) AS n FROM launches WHERE run_id = ? AND kind = 'code_review'`, [run.id]);
+  if (Number(launches?.n) !== 1) return false;
+  const det = await detectedRuntimes(ctx, conn);
+  const from = run.runtime as RuntimeId;
+  const other: RuntimeId = from === 'codex' ? 'claude-code' : 'codex';
+  // A fresh report that says the other CLI is missing ends the retry; a stale one does not, since the seat is the only way to find out.
+  if (det.known && !(det.runtimes.find((r) => r.runtime === other)?.available ?? false)) return false;
+  const kind = run.seat_kind as string;
+  const fb = kind === 'lens' ? LENS_FALLBACK.find((c) => c.runtime === other) : SEAT_FALLBACK[kind === 'strong' ? 'strong' : 'cheap'][other];
+  if (!fb) return false;
+  const listed = modelsOf(det)[other];
+  if (listed?.length && !listed.includes(fb.model)) return false;
+  const family = familyOf(other)!;
+  const launchId = newId('lch');
+  const now = ctx.clock.now();
+  const why = `It did not start on ${familyOf(from)} (${text.slice(0, 120)}), so it runs once more on ${family}.`;
+  await exec(
+    conn,
+    `INSERT INTO launches (id, agent_id, kind, run_id, ticket, session_id, cwd, runtime, model, effort, requested_at) VALUES (?, ?, 'code_review', ?, NULL, NULL, ?, ?, ?, ?, ?)`,
+    [launchId, launch.agent_id, run.id, launch.cwd, other, fb.model, fb.effort, now],
+  );
+  await exec(conn, `UPDATE code_review_runs SET runtime = ?, family = ?, model = ?, effort = ?, note = ?, launch_id = ?, status = 'queued' WHERE id = ?`, [other, family, fb.model, fb.effort, why.slice(0, 300), launchId, run.id]);
+  return true;
 }
 
 export async function failReviewRunOfLaunch(ctx: Ctx, launchId: string, reason: string) {
