@@ -962,6 +962,15 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
       expect(await launchRuntimes(r.review_id)).not.toContain('codex');
     });
 
+    it('checks models against the last reported list when the report is old, and queues the fallback model', async () => {
+      await setPanel(JSON.stringify({ strong: { runtime: 'claude-code', model: 'claude-opus-9-9', effort: 'high' }, cheap: [] }));
+      await recordHostRuntimes(env.ctx, { codex: null, 'claude-code': { version: '2', models: [{ id: 'claude-opus-5-5', label: 'O', efforts: ['high'] }] } });
+      await ageReport(20);
+      const { senior } = await setup();
+      const r = await ask(senior);
+      expect(r.seats.find((s: any) => s.seat === 'strong')).toMatchObject({ runtime: 'claude-code', model: 'claude-opus-5-5' });
+    });
+
     it('still swaps the strong seat to the other family when a fresh report says both are available', async () => {
       const { senior } = await setup();
       await exec(env.ctx.pool, `UPDATE agents SET runtime = 'codex' WHERE id = ?`, [senior.id]);
