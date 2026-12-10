@@ -1,12 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { ALREADY_ASKED, sendFirstMessage } from './chat.ts';
-import { REPO_NAME } from './gate-check.ts';
+import { REPO_NAME, WORKFLOW_FILE } from './gate-check.ts';
+import { wakeForSettings } from './architect-wake.ts';
+import { emit } from './events.ts';
+import { openProjectJobs } from './initiative-jobs.ts';
 import { tx, type Ctx } from './context.ts';
-import { exec, parseJson, queryOne, type Conn } from './db.ts';
-import { checkDoc, DesignError, DOC_FORMAT, MAX_BODY, type Doc } from './design.ts';
+import { exec, parseJson, query, queryOne, type Conn } from './db.ts';
+import { checkDoc, DesignError, DOC_FORMAT, MAX_BODY, stable, type Doc } from './design.ts';
 import { initiativeByKey, insertInitiative, keyTaken, RepoSchema, versionOf, type NewInitiative, type Repo } from './initiatives.ts';
-import { checkRepoPath } from './job-requests.ts';
+import { checkBranch, checkRepoPath } from './job-requests.ts';
 import { closeResearchJob, lockJob } from './jobs.ts';
 import { AppError, assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
 
@@ -113,10 +116,13 @@ function atRepo<T>(index: number, check: () => T): T {
  * home bound when ORCH_HOST_HOME is set, then RepoSchema. Without ORCH_HOST_HOME there is no bound: checkRepoPath still
  * refuses a ~ path, and the runner checks the directory itself.
  */
-export function reposOf(rows: CreateInput['repos'], home: string | undefined): Repo[] {
+export function reposOf(rows: CreateInput['repos'], home: string | undefined, alreadyTaken: Iterable<string> = []): Repo[] {
   const explicit = rows.map((r) => r.slug).filter((s): s is string => s !== undefined);
   if (new Set(explicit).size !== explicit.length) throw invalid('Two repositories have the same slug.');
-  const taken = new Set(explicit);
+  // A slug of the project (current, or removed earlier: a card of an older version may still name it) is never made again.
+  const before = new Set(alreadyTaken);
+  if (explicit.some((s) => before.has(s))) throw invalid('That repository slug is already used by this project.');
+  const taken = new Set([...explicit, ...before]);
   const root = home?.replace(/\/+$/, '');
   return rows.map((row, index) =>
     atRepo(index, () => {
@@ -271,17 +277,253 @@ export async function setRepoGithub(ctx: Ctx, key: string, slug: string, github:
   return tx(ctx, async (conn) => {
     const r = await queryOne(conn, 'SELECT id, status, repos, chat_id FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
     if (!r) throw notFound(`Initiative ${key}`);
-    if (r.status !== 'active') throw conflict(`Initiative ${key} is ${r.status}.`);
+    refuseInactive(r, key);
     const repos = parseJson<Repo[]>(r.repos);
     const at = repos.find((x) => x.slug === slug);
     if (!at) throw notFound(`Repository ${slug} of initiative ${key}`);
     const changed = (at.github ?? null) !== next;
     if (changed) {
+      await refuseWhileChecking(conn, String(r.id), at, 'its GitHub repository');
+      const before = at.github ?? null;
       if (next === null) delete at.github;
       else at.github = next;
-      await exec(conn, 'UPDATE initiatives SET repos = ?, updated_at = ? WHERE id = ?', [JSON.stringify(repos), ctx.clock.now(), r.id]);
-      if (r.chat_id) await exec(conn, 'UPDATE chats SET restart_pending = 1 WHERE id = ?', [r.chat_id]);
+      await saveRepos(conn, ctx, r, repos);
+      await logChange(conn, ctx, String(r.id), 'repo_github', slug, before, next);
+      await repoChanged(conn, ctx, r, `Repository ${slug}: the GitHub repository changed from ${before ?? 'none'} to ${next ?? 'none'}.`);
     }
     return { ok: true, slug, github: next, changed };
+  });
+}
+
+// ---------------------------------------------------------------- settings of a started project (card project-settings, D14)
+
+/** The running-card limit the Client may set. A larger imported value is shown as it is until changed (initiatives.ts, ImportSchema). */
+export const CAP_MIN = 1;
+export const CAP_MAX = 10;
+
+type Locked = Record<string, unknown>;
+
+/** Every settings change on a project that is not active (a cancelled one) is refused, with the reason a Client reads. */
+function refuseInactive(r: Locked, key: string) {
+  if (r.status === 'archived') throw conflict(`Initiative ${key} is cancelled. Restore it before you change its settings.`);
+  if (r.status !== 'active') throw conflict(`Initiative ${key} is ${r.status}.`);
+}
+
+/** Locks the initiative row; the card start and the removal check both take this lock first, so they cannot race. */
+async function lockSettings(conn: Conn, key: string): Promise<Locked> {
+  const r = await queryOne(conn, 'SELECT id, `key`, title, status, repos, cap, chat_id, architect_agent_id, current_version FROM initiatives WHERE `key` = ? FOR UPDATE', [key]);
+  if (!r) throw notFound(`Initiative ${key}`);
+  refuseInactive(r, key);
+  return r;
+}
+
+/** One append-only row of the settings log, with the value before and after. The caller is in the change's transaction. */
+async function logChange(conn: Conn, ctx: Ctx, initiativeId: string, field: string, repoSlug: string | null, before: unknown, after: unknown) {
+  assertNoSecrets(JSON.stringify(before ?? null), JSON.stringify(after ?? null));
+  await exec(conn, 'INSERT INTO initiative_settings_log (initiative_id, field, repo_slug, before_json, after_json, created_at) VALUES (?, ?, ?, ?, ?, ?)', [
+    initiativeId,
+    field,
+    repoSlug,
+    before === undefined ? null : JSON.stringify(before),
+    after === undefined ? null : JSON.stringify(after),
+    ctx.clock.now(),
+  ]);
+}
+
+async function saveRepos(conn: Conn, ctx: Ctx, r: Locked, repos: Repo[]) {
+  await exec(conn, 'UPDATE initiatives SET repos = ?, updated_at = ? WHERE id = ?', [JSON.stringify(repos), ctx.clock.now(), r.id]);
+}
+
+/**
+ * A change of repositories reaches the Architect from its next start (the runner makes its worktrees and its MCP config then): the
+ * chat is marked to restart after its turn, and one [Triglav] line says what changed. `what` is built from checked values.
+ */
+async function repoChanged(conn: Conn, ctx: Ctx, r: Locked, what: string) {
+  if (r.chat_id) await exec(conn, 'UPDATE chats SET restart_pending = 1 WHERE id = ?', [r.chat_id]);
+  await wakeForSettings(conn, ctx, String(r.id), what);
+  await emit(conn, ctx, { type: 'initiative.settings_changed', actor: 'client', targets: [], payload: { initiative_id: r.id, key: r.key } });
+}
+
+/** The same repository after one field changed, checked as a whole so a refusal reads the way the creation form's does. */
+function checkedRepo(repo: unknown, who: string): Repo {
+  try {
+    return RepoSchema.parse(repo);
+  } catch (e) {
+    if (e instanceof z.ZodError) throw invalid(`${who}: ${e.issues[0]?.path.join('.') || 'the value'} is not valid.`);
+    throw e;
+  }
+}
+
+/** A base branch git accepts (the check a job request applies), refused in the settings' own voice. */
+function branchOf(raw: string, who: string): string {
+  try {
+    return checkBranch(raw);
+  } catch (e) {
+    if (e instanceof AppError) throw invalid(`${who}: ${e.message}`);
+    throw e;
+  }
+}
+
+/** Renames the project. The key, and so the room's address, stays; so does the design document's own title. */
+export async function setTitle(ctx: Ctx, key: string, raw: string) {
+  const title = raw.trim();
+  if (!title) throw invalid('Give the project a title.');
+  if (title.length > 300) throw invalid('The title is longer than 300 characters.');
+  assertNoSecrets(title);
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    if (r.title === title) return { ok: true, title, changed: false };
+    await exec(conn, 'UPDATE initiatives SET title = ?, updated_at = ? WHERE id = ?', [title, ctx.clock.now(), r.id]);
+    // The Architect's agent row shows the title as its focus (insertArchitectAgent).
+    if (r.architect_agent_id) await exec(conn, 'UPDATE agents SET focus = ? WHERE id = ?', [title.slice(0, 200), r.architect_agent_id]);
+    await logChange(conn, ctx, String(r.id), 'title', null, r.title, title);
+    await emit(conn, ctx, { type: 'initiative.settings_changed', actor: 'client', targets: [], payload: { initiative_id: r.id, key: r.key } });
+    return { ok: true, title, changed: true };
+  });
+}
+
+/** Sets the limit of running cards, a whole number from CAP_MIN to CAP_MAX. */
+export async function setCap(ctx: Ctx, key: string, cap: number) {
+  if (!Number.isInteger(cap) || cap < CAP_MIN || cap > CAP_MAX) throw invalid(`The limit must be a whole number from ${CAP_MIN} to ${CAP_MAX}.`);
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    const before = Number(r.cap);
+    if (before === cap) return { ok: true, cap, changed: false };
+    await exec(conn, 'UPDATE initiatives SET cap = ?, updated_at = ? WHERE id = ?', [cap, ctx.clock.now(), r.id]);
+    await logChange(conn, ctx, String(r.id), 'cap', null, before, cap);
+    await emit(conn, ctx, { type: 'initiative.settings_changed', actor: 'client', targets: [], payload: { initiative_id: r.id, key: r.key } });
+    return { ok: true, cap, changed: true };
+  });
+}
+
+/** The repository of the slug, from the locked row's repos. */
+function repoIn(repos: Repo[], slug: string, key: string): Repo {
+  const at = repos.find((x) => x.slug === slug);
+  if (!at) throw notFound(`Repository ${slug} of initiative ${key}`);
+  return at;
+}
+
+/**
+ * Changes a repository's base branch. Refused while an open job of the project runs in the repository, or while a deployed check
+ * of it is queued or running, because both read the base. A card started later gets the new base; a retry of an earlier start is
+ * the request it already has and keeps that start's base.
+ */
+export async function setRepoBase(ctx: Ctx, key: string, slug: string, base: string) {
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    const repos = parseJson<Repo[]>(r.repos);
+    const at = repoIn(repos, slug, key);
+    const next = checkedRepo({ ...at, base: branchOf(base, `Repository ${slug}`) }, `Repository ${slug}`).base;
+    if (next === at.base) return { ok: true, slug, base: next, changed: false };
+    const jobs = await openProjectJobs(conn, String(r.id), at.path);
+    if (jobs.length) throw conflict(`A job of this project is running in repository ${slug}, so its base branch cannot change now. Change it when the job is done.`);
+    await refuseWhileChecking(conn, String(r.id), at, 'its base branch');
+    const before = at.base;
+    at.base = next;
+    await saveRepos(conn, ctx, r, repos);
+    await logChange(conn, ctx, String(r.id), 'repo_base', slug, before, next);
+    await repoChanged(conn, ctx, r, `Repository ${slug}: the base branch changed from ${before} to ${next}.`);
+    return { ok: true, slug, base: next, changed: true };
+  });
+}
+
+/** A deployed check reads the base, the deploy settings and the GitHub slug when it is picked and again when its output is judged. */
+async function refuseWhileChecking(conn: Conn, initiativeId: string, repo: Repo, what: string) {
+  if (await deployedCheckRunning(conn, initiativeId)) throw conflict(`A deployed check of this project is running or waiting to run, so ${what} cannot change now. Try again in a minute.`);
+}
+
+/** A deployed gate check of this project (its source card can be in another repository, so any) that is queued or running (its launch has not finished). */
+async function deployedCheckRunning(conn: Conn, initiativeId: string): Promise<boolean> {
+  const row = await queryOne(
+    conn,
+    `SELECT l.id FROM launches l JOIN initiative_gates g ON g.id = l.run_id
+      WHERE l.kind = 'gate_check' AND l.finished_at IS NULL AND g.initiative_id = ? AND g.gate_key LIKE 'deployed:%' LIMIT 1`,
+    [initiativeId],
+  );
+  return row !== undefined;
+}
+
+const DeployInput = z.object({ workflow: z.string().max(200), job: z.string().max(200).optional(), step: z.string().max(200).optional(), note: z.string().max(1000).optional() }).strict();
+
+/** Sets, changes or clears (null) a repository's deploy settings. The workflow must be a workflow file name. */
+export async function setRepoDeploy(ctx: Ctx, key: string, slug: string, raw: unknown) {
+  let next: Repo['deploy'] | null = null;
+  if (raw !== null) {
+    const parsed = DeployInput.safeParse(raw);
+    if (!parsed.success) throw invalid('The deploy settings are not valid: give a workflow and, if you like, a job, a step and a note.');
+    const d = parsed.data;
+    const pick = (v: string | undefined) => (v?.trim() ? v.trim() : undefined);
+    next = { workflow: d.workflow.trim(), job: pick(d.job), step: pick(d.step), note: pick(d.note) };
+    if (!WORKFLOW_FILE.test(next.workflow)) throw invalid('The workflow must be a workflow file name such as deploy.yml.');
+    // deploySource never checks a deployed gate whose repository has no job, so settings without one would do nothing.
+    if (!next.job) throw invalid('Give the job to check as well: a deployed check needs the workflow and the job.');
+    assertNoSecrets(next.workflow, next.job, next.step, next.note);
+    for (const k of ['job', 'step', 'note'] as const) if (next[k] === undefined) delete next[k];
+  }
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    const repos = parseJson<Repo[]>(r.repos);
+    const at = repoIn(repos, slug, key);
+    const before = at.deploy ?? null;
+    if (stable(before) === stable(next)) return { ok: true, slug, deploy: next, changed: false };
+    await refuseWhileChecking(conn, String(r.id), at, 'its deploy settings');
+    if (next === null) delete at.deploy;
+    else at.deploy = next;
+    checkedRepo(at, `Repository ${slug}`);
+    await saveRepos(conn, ctx, r, repos);
+    await logChange(conn, ctx, String(r.id), 'repo_deploy', slug, before, next);
+    await emit(conn, ctx, { type: 'initiative.settings_changed', actor: 'client', targets: [], payload: { initiative_id: r.id, key: r.key } });
+    return { ok: true, slug, deploy: next, changed: true };
+  });
+}
+
+const AddRepoSchema = z.object({ path: z.string().max(600), base: z.string().max(200), github: z.string().max(200).nullish() }).strict();
+
+/**
+ * Adds a repository: the path goes through checkRepoPath and the home bound (reposOf), the slug is made as at creation and never
+ * reuses one of a current or removed repository, and a path the project already has is refused.
+ */
+export async function addRepo(ctx: Ctx, key: string, raw: unknown, home: string | undefined = process.env.ORCH_HOST_HOME) {
+  const input = AddRepoSchema.parse(raw);
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    const repos = parseJson<Repo[]>(r.repos);
+    if (repos.length >= MAX_REPOS) throw conflict(`A project has at most ${MAX_REPOS} repositories.`);
+    const removed = (await query(conn, `SELECT DISTINCT repo_slug FROM initiative_settings_log WHERE initiative_id = ? AND field = 'repo_removed'`, [r.id])).map((x) => String(x.repo_slug));
+    let added: Repo;
+    try {
+      [added] = reposOf([{ path: input.path, base: branchOf(input.base, 'The new repository'), github: input.github ?? undefined }], home, [...repos.map((x) => x.slug), ...removed]) as [Repo];
+    } catch (e) {
+      // reposOf names a position; there is one row here, so say which repository it means.
+      if (e instanceof AppError) throw invalid(e.message.replace(/^Repository 1: /, 'The new repository: '));
+      throw e;
+    }
+    if (repos.some((x) => x.path === added.path)) throw conflict('This project already has a repository at that path.');
+    repos.push(added);
+    await saveRepos(conn, ctx, r, repos);
+    await logChange(conn, ctx, String(r.id), 'repo_added', added.slug, null, added);
+    await repoChanged(conn, ctx, r, `Repository ${added.slug} was added (path ${added.path}, base ${added.base}).`);
+    return { ok: true, repo: added, changed: true };
+  });
+}
+
+/**
+ * Removes a repository, only when no card of the current design names it (as its repository or as a deployed gate's) and no open
+ * job of the project runs in it. Its Architect worktree stays on disk and is not used from the Architect's next start.
+ */
+export async function removeRepo(ctx: Ctx, key: string, slug: string) {
+  return tx(ctx, async (conn) => {
+    const r = await lockSettings(conn, key);
+    const repos = parseJson<Repo[]>(r.repos);
+    const at = repoIn(repos, slug, key);
+    if (repos.length === 1) throw conflict('A project needs at least one repository, so the last one cannot be removed.');
+    const v = await versionOf(conn, String(r.id), Number(r.current_version));
+    const names = v.doc.blocks.filter((b) => b.kind === 'card' && (b.repo === slug || b.gates.some((g) => g.kind === 'deployed' && g.repo === slug))).map((b) => b.id);
+    if (names.length) throw conflict(`Repository ${slug} cannot be removed: card ${names.slice(0, 5).join(', ')}${names.length > 5 ? ' and others' : ''} of the current design names it. Ask the Architect to change the design first.`);
+    if ((await openProjectJobs(conn, String(r.id), at.path)).length) throw conflict(`Repository ${slug} cannot be removed: a job of this project is running in it.`);
+    await saveRepos(conn, ctx, r, repos.filter((x) => x.slug !== slug));
+    await logChange(conn, ctx, String(r.id), 'repo_removed', slug, at, null);
+    await repoChanged(conn, ctx, r, `Repository ${slug} was removed.`);
+    return { ok: true, slug, changed: true };
   });
 }

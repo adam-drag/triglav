@@ -4,7 +4,7 @@ import { exec, parseJson, query, queryOne, type Conn, type Row } from './db.ts';
 import { applyOps, blockDiff, checkDoc, DesignError, describeRevision, designMarkdown, REPO_SLUG, stable, type Doc, type Block } from './design.ts';
 import { checkpointHash, gateKeyOf } from './card-state.ts';
 import { architectChatInitiative, insertArchitectChat } from './chat.ts';
-import { assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
+import { AppError, assertNoSecrets, conflict, invalid, newId, notFound } from './lib.ts';
 import { REPO_NAME } from './gate-check.ts';
 import { figmaView } from './figma.ts';
 import type { FigmaSourceRecord } from './initiative-figma.ts';
@@ -227,14 +227,22 @@ export async function getInitiative(ctx: Ctx, key: string, version?: number) {
     for (const b of parseJson<string[]>(v.changed)) if (shown.doc.blocks.some((x) => x.id === b)) updatedIn[b] = Number(v.version);
   }
   return {
-    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, cancel_reason: ((i as Record<string, unknown>).cancel_reason as string | null) ?? null, cancelled_at: ((i as Record<string, unknown>).cancelled_at as Date | null) ?? null, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null })), figma: figmaView(i, ctx.figma !== null, ctx.figmaSync) },
+    initiative: { id: i.id, key: i.key, title: i.title, status: i.status, cap: i.cap, milestones_started: i.milestones_started, current_version: i.current_version, chat_id: i.chat_id, cancel_reason: ((i as Record<string, unknown>).cancel_reason as string | null) ?? null, cancelled_at: ((i as Record<string, unknown>).cancelled_at as Date | null) ?? null, repos: i.repos.map((r) => ({ slug: r.slug, path: r.path, base: r.base, github: r.github ?? null, deploy: r.deploy ?? null })), figma: figmaView(i, ctx.figma !== null, ctx.figmaSync) },
     version: shown,
     updated_in: updatedIn,
     versions: versions.map((v) => ({ ...v, version: Number(v.version), changed: parseJson<string[]>(v.changed) })),
     revisions,
     // The Client's keeps of met gates through a revision (phase 5: History lists them).
+    // The Client's changes to the title, the limit and the repositories (initiative-create.ts): no design version, so History lists them apart.
+    settings_log: await settingsLog(ctx.pool, i.id),
     keeps: await query(ctx.pool, `SELECT card_key, gate_key, reason, old_text, new_text, created_at FROM initiative_gate_marks WHERE initiative_id = ? AND action = 'keep_met' ORDER BY seq DESC`, [i.id]),
   };
+}
+
+/** The settings log of a project, newest first, for History. */
+export async function settingsLog(conn: Conn, initiativeId: string) {
+  const rows = await query(conn, 'SELECT seq, field, repo_slug, before_json, after_json, created_at FROM initiative_settings_log WHERE initiative_id = ? ORDER BY seq DESC LIMIT 200', [initiativeId]);
+  return rows.map((x) => ({ seq: Number(x.seq), field: String(x.field), repo_slug: (x.repo_slug as string | null) ?? null, before: x.before_json ?? null, after: x.after_json ?? null, created_at: x.created_at }));
 }
 
 /** What one version changed against the one before it, block by block, for History. */
@@ -545,6 +553,12 @@ export async function applyRevision(ctx: Ctx, revisionId: string) {
       applied = applyOps(base.doc, parseJson(r.ops));
     } catch (e) {
       throw designError(e);
+    }
+    // The repositories can change after a revision was proposed (the Settings panel); it must still name only current ones.
+    try {
+      checkRepos(applied.doc, i.repos.map((x) => x.slug));
+    } catch (e) {
+      throw conflict(`${e instanceof AppError ? e.message : 'The revision names a repository that is not in the project.'} Ask the Architect to propose it again.`);
     }
     const version = i.current_version + 1;
     const now = ctx.clock.now();

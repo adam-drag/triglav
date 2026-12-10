@@ -197,6 +197,25 @@ describe.skipIf(!TEST_DB_URL)('public dashboard listener', () => {
     expect((await inject(pub, { method: 'GET', url: '/api/unknown', headers: { ...host, cookie } })).statusCode).toBe(404);
   });
 
+  it('serves the project settings routes to a public session only, and never to an agent or runner key', async () => {
+    const cookie = cookieOf(await publicLogin(pub));
+    const routes: [string, string, object | undefined][] = [
+      ['PUT', '/api/initiatives/nothing-here/title', { title: 'x' }],
+      ['PUT', '/api/initiatives/nothing-here/cap', { cap: 2 }],
+      ['PUT', '/api/initiatives/nothing-here/repos/app/base', { base: 'main' }],
+      ['PUT', '/api/initiatives/nothing-here/repos/app/deploy', { deploy: null }],
+      ['POST', '/api/initiatives/nothing-here/repos', { path: '/home/u/x', base: 'main' }],
+      ['DELETE', '/api/initiatives/nothing-here/repos/app', undefined],
+    ];
+    for (const [method, url, payload] of routes) {
+      for (const extra of [{}, { authorization: `Bearer ${TEST_ENROLLMENT_KEY}` }, { authorization: `Bearer ${TEST_RUNNER_KEY}` }] as Record<string, string>[]) {
+        expect((await inject(pub, { method: method as 'PUT', url, headers: { ...write, ...extra, ...(payload ? { 'content-type': 'application/json' } : {}) }, payload: payload ? JSON.stringify(payload) : undefined })).statusCode, `${method} ${url} ${Object.keys(extra)}`).toBe(401);
+      }
+      // With the public session the route is reached: the project does not exist, so the answer is 404 from the handler.
+      expect((await inject(pub, { method: method as 'PUT', url, headers: { ...write, cookie, ...(payload ? { 'content-type': 'application/json' } : {}) }, payload: payload ? JSON.stringify(payload) : undefined })).statusCode, `${method} ${url}`).toBe(404);
+    }
+  });
+
   it('keeps the scopes apart: a local session does not work on the public listener, nor a public one locally', async () => {
     const localId = (await loginCookie(local, LONG_PASSWORD)).split('=')[1]!;
     const publicId = cookieOf(await publicLogin(pub)).split('=')[1]!;

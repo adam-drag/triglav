@@ -176,6 +176,8 @@ describe.skipIf(!TEST_DB_URL)('a new initiative asks its Architect to draft', ()
     async function marked(title: string) {
       const made = await make(env, { title });
       await exec(env.ctx.pool, 'DELETE FROM chat_commands WHERE chat_id = ?', [made.chat_id]);
+      // The change also queues one [Triglav] wake. Held back here (the Architect was woken just now), so the flag stays set until the next send.
+      await exec(env.ctx.pool, 'UPDATE initiatives SET architect_woken_at = ? WHERE chat_id = ?', [env.clock.now(), made.chat_id]);
       await setRepoGithub(env.ctx, made.key, 'app', 'acme/app');
       expect(await flagOf(made.chat_id)).toBe(1);
       return made;

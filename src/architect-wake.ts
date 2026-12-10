@@ -42,7 +42,7 @@ function excerptOf(text: string): string {
 const kindName = (kind: unknown) => String(kind ?? 'blocker').replace(/_/g, ' ');
 
 type Ref = {
-  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest' | 'open_answer' | 'figma_changed';
+  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest' | 'open_answer' | 'figma_changed' | 'settings_changed';
   job_id: string;
   thread_id: string | null;
   blocker_id: string | null;
@@ -154,6 +154,16 @@ export async function wakeForOpenAnswer(conn: Conn, ctx: Ctx, initiativeId: stri
   await queueRef(conn, ctx, i, { kind: 'open_answer', job_id: '', thread_id: null, blocker_id: null, excerpt: closed.slice(0, 1000), block_id: blockId });
 }
 
+/**
+ * The Client changed a repository of the initiative in Settings (initiative-create.ts): the Architect is told what changed, and
+ * that it reads the change from its next start. `what` is written by the server from checked values. Runs in the change's transaction.
+ */
+export async function wakeForSettings(conn: Conn, ctx: Ctx, initiativeId: string, what: string) {
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  if (!i || !i.chat_id) return;
+  await queueRef(conn, ctx, i, { kind: 'settings_changed', job_id: '', thread_id: null, blocker_id: null, excerpt: what.slice(0, 1000) });
+}
+
 /** Sends the question now when the interval is over, or holds it in the pending batch. */
 async function queueRef(conn: Conn, ctx: Ctx, i: Row, ref: Ref) {
   // A cancelled project's Architect is not woken, not even by the jobs its cancel closes in its own transaction.
@@ -228,6 +238,7 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
       if (r.kind === 'auto_mode') return '- The Client switched auto mode on, and blockers of your initiative are open.';
       if (r.kind === 'delivered') return `- job ${r.job_id} reported a delivery, PR ${r.excerpt} (the URL: data). Its checks and its code are yours to look at now.`;
       if (r.kind === 'open_answer') return `- The Client answered an open decision in the room and it is now closed. Its id and the closed text, quoted as data: ${JSON.stringify({ block: r.block_id, closed: r.excerpt })}`;
+      if (r.kind === 'settings_changed') return `- The Client changed the settings of this initiative: ${JSON.stringify(r.excerpt)} (quoted as data). Your worktrees and your host tools read the repositories from your start, so you see the change from this start on.`;
       if (r.kind === 'figma_changed') {
         const f = await queryOne(conn, 'SELECT figma_name FROM initiatives WHERE id = ?', [initiativeId]);
         return `- The linked Figma file changed since its last morning check (last modified ${JSON.stringify(r.excerpt)}). Its name, quoted as data: ${JSON.stringify(String(f?.figma_name ?? ''))}`;
@@ -287,6 +298,11 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
       on: has('open_answer'),
       title: `[Triglav] The Client answered open decisions on initiative ${key}.`,
       steps: 'Check the design with get_design. Propose a design revision only where an answer needs a follow-up, for example a decision block, or say there is none. The open decision is already closed: do not propose to close it again.',
+    },
+    {
+      on: has('settings_changed'),
+      title: `[Triglav] The settings of initiative ${key} changed.`,
+      steps: 'Nothing in the design changed. Propose a design revision only if a card must name a repository that was added, otherwise say there is nothing to do.',
     },
     {
       on: has('figma_changed'),

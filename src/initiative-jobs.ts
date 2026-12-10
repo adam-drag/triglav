@@ -92,7 +92,7 @@ export async function loadFacts(conn: Conn, initiativeId: string): Promise<Facts
  * The implementation jobs that this initiative's live card starts made on one repository, and that are not done or
  * cancelled. A start whose request has no job yet has no changed paths, so it is not listed (the preview says so).
  */
-async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<{ job_id: string; card_key: string | null }[]> {
+export async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<{ job_id: string; card_key: string | null }[]> {
   const starts = [...(await latestStarts(conn, initiativeId)).values()];
   if (!starts.length) return [];
   const cardOf = new Map(starts.map((s) => [s.request_id, s.card_key]));
@@ -113,6 +113,27 @@ async function liveCardJobs(conn: Conn, initiativeId: string, repoPath: string):
     [...ids, repoPath, repoPath],
   );
   return [...rows, ...subRows].map((r) => ({ job_id: String(r.job_id), card_key: cardOf.get(String(r.request_id)) ?? null }));
+}
+
+/**
+ * Every open implementation job (and subjob) that any start of this initiative made in one repository, whatever its parent's
+ * status and whether or not it is the latest start of its card. Settings changes use it, so none is missed.
+ */
+export async function openProjectJobs(conn: Conn, initiativeId: string, repoPath: string): Promise<string[]> {
+  // The whole retry chain of every start (a retry of a retry too), then each request's job and its subjobs.
+  const rows = await query(
+    conn,
+    `WITH RECURSIVE chain (id) AS (
+       SELECT request_id FROM initiative_card_starts WHERE initiative_id = ?
+       UNION
+       SELECT r.id FROM job_requests r JOIN chain c ON r.retry_of = c.id
+     )
+     SELECT DISTINCT j.id AS job_id FROM chain c JOIN job_requests r ON r.id = c.id
+       JOIN jobs p ON p.id = r.job_id JOIN jobs j ON (j.id = p.id OR j.parent_job_id = p.id)
+      WHERE j.kind = 'implement' AND j.status NOT IN ('done', 'cancelled') AND j.repo_path = ?`,
+    [initiativeId, repoPath],
+  );
+  return rows.map((r) => String(r.job_id));
 }
 
 /** Implementation jobs started from this initiative's cards that still run (or wait for Staff to register them). */
@@ -342,19 +363,21 @@ export async function previewStart(ctx: Ctx, key: string, cardKey: string) {
  * Start from a ready card: one job request with the server's prompt, and the start record that links it to the card. The
  * Client confirms the prompt the preview showed, so the start names that design version, and is refused when it moved.
  */
-export async function startCard(ctx: Ctx, key: string, cardKey: string, previewedVersion: number) {
-  return tx(ctx, (conn) => startCardTx(ctx, conn, key, cardKey, previewedVersion));
+export async function startCard(ctx: Ctx, key: string, cardKey: string, previewedVersion: number, previewedBase?: string) {
+  return tx(ctx, (conn) => startCardTx(ctx, conn, key, cardKey, previewedVersion, previewedBase));
 }
 
 /**
  * The start on the caller's connection. An Architect's auto start (runAutoStart in operator-actions.ts) writes its action record and
  * its event in the same transaction, so a start that is refused rolls all of them back.
  */
-export async function startCardTx(ctx: Ctx, conn: Conn, key: string, cardKey: string, previewedVersion: number) {
+export async function startCardTx(ctx: Ctx, conn: Conn, key: string, cardKey: string, previewedVersion: number, previewedBase?: string) {
   const i = await lockInitiative(conn, key);
   if (i.status !== 'active') throw conflict(`Initiative ${i.key} is ${i.status}.`);
   const plan = await startPlan(conn, i, cardKey);
   if (plan.version !== previewedVersion) throw conflict(`The design is at version ${plan.version}, not ${previewedVersion}, so the prompt changed. Open the card again to see the prompt.`);
+  // A settings change does not move the design version, so the base the Client saw in the preview is checked too.
+  if (previewedBase !== undefined && plan.repo && plan.repo.base !== previewedBase) throw conflict(`The base branch of repository ${plan.repo.slug} changed to ${plan.repo.base} since the preview showed ${previewedBase}. Open the card again to see it.`);
   if (plan.view.state !== 'ready') throw conflict(`Card ${cardKey} cannot start: ${plan.reasons.join(' ') || plan.view.state}`);
   if (!plan.repo || !plan.prompt) throw invalid(`Card ${cardKey} names a repository that is not in the initiative's settings.`);
   const queued = await queueRequest(conn, ctx, { mode: 'prompt', prompt: plan.prompt, repoPath: plan.repo.path, baseBranch: plan.repo.base, kind: 'implement' });
@@ -823,6 +846,9 @@ export async function queueGateChecks(ctx: Ctx) {
     const rowId = String(row?.id ?? newId('gat'));
     let queued = false;
     await tx(ctx, async (conn) => {
+      // The initiative row first, as a settings change takes it: a base, GitHub or deploy change is refused while a deployed
+      // check is queued, so the check must not be queued between that test and the write.
+      await queryOne(conn, 'SELECT id FROM initiatives WHERE id = ? FOR UPDATE', [initiative.id]);
       const again = await queryOne(conn, 'SELECT met_at, checked_at FROM initiative_gates WHERE id = ? FOR UPDATE', [rowId]);
       if (again?.met_at || recentlyChecked(again?.checked_at, now)) return;
       const pending = await queryOne(conn, `SELECT id FROM launches WHERE kind = 'gate_check' AND run_id = ? AND finished_at IS NULL`, [rowId]);
