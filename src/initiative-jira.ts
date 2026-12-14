@@ -19,6 +19,9 @@ function jiraOrThrow(ctx: Ctx): JiraSource {
   return ctx.jira;
 }
 
+/** A name Jira wrote (status, type, priority, a person) as quoted data, or null when Jira has none. */
+const quotedOrNull = (name: string, text: string | null) => (text === null ? null : quotedJira(name, text));
+
 const linkOf = (site: string, key: string) => `${site}/browse/${key}`;
 
 function summaryOf(site: string, v: JiraIssueView) {
@@ -26,10 +29,10 @@ function summaryOf(site: string, v: JiraIssueView) {
     key: v.key,
     url: linkOf(site, v.key),
     summary: quotedJira('summary', v.summary),
-    status: v.status,
-    type: v.type,
-    priority: v.priority,
-    assignee: v.assignee === null ? null : quotedJira('assignee', v.assignee),
+    status: quotedOrNull('status', v.status),
+    type: quotedOrNull('type', v.type),
+    priority: quotedOrNull('priority', v.priority),
+    assignee: quotedOrNull('assignee', v.assignee),
     updated: v.updated,
   };
 }
@@ -62,11 +65,11 @@ export async function readJiraIssueForArchitect(ctx: Ctx, a: { ref: string; offs
     key: issue.key,
     url: linkOf(source.site, issue.key),
     summary: quotedJira('summary', issue.summary),
-    status: issue.status,
-    type: issue.type,
-    priority: issue.priority,
-    assignee: issue.assignee === null ? null : quotedJira('assignee', issue.assignee),
-    reporter: issue.reporter === null ? null : quotedJira('reporter', issue.reporter),
+    status: quotedOrNull('status', issue.status),
+    type: quotedOrNull('type', issue.type),
+    priority: quotedOrNull('priority', issue.priority),
+    assignee: quotedOrNull('assignee', issue.assignee),
+    reporter: quotedOrNull('reporter', issue.reporter),
     project: issue.project,
     parent: issue.parent,
     labels: issue.labels.map((l) => quotedJira('label', l)),

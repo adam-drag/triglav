@@ -129,6 +129,7 @@ describe('Architect reads', () => {
     const found = await searchJiraForArchitect(ctx, { jql: 'project = ENG' });
     expect(found.issues[0]).toMatchObject({ key: 'ENG-1', url: `${SITE}/browse/ENG-1` });
     expect(found.issues[0]!.summary).toContain('<jira_text name="summary">');
+    expect(found.issues[0]!.status).toContain('<jira_text name="status">');
     const read = await readJiraIssueForArchitect(ctx, { ref: 'ENG-1', offset: 0 });
     expect(read.description).toContain('&lt;/jira_text');
     expect(read.comments).toEqual([{ author: expect.stringContaining('<jira_text name="author">'), created: null, body: expect.stringContaining('A comment') }]);
