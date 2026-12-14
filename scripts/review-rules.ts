@@ -17,6 +17,7 @@
  */
 import { execFile } from 'node:child_process';
 import { posix } from 'node:path';
+import { GENERATED_PATHSPEC } from '../src/generated-paths.ts';
 import { BASE_BRANCH, changedPathsOf, type ChangedPaths, goodPath, isRulePath, MAX_RULE_LIST, MAX_RULES_BYTES, RULES_BUDGET, type RuleKind, type RulesSource, type RulesSummary } from '../src/review-rules.ts';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -100,7 +101,7 @@ async function treeAt(commit: string, cwd: string, env: NodeJS.ProcessEnv): Prom
 /** Paths that differ between the rules commit and the head (renames as a delete and an add). */
 async function changedPaths(commit: string, head: string, cwd: string, env: NodeJS.ProcessEnv): Promise<string[]> {
   if (commit === head) return [];
-  const raw = await git(['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', '--no-renames', '--name-only', '-z', commit, head], cwd, env, 64 << 20);
+  const raw = await git(['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', '--no-renames', '--name-only', '-z', commit, head, '--', ...GENERATED_PATHSPEC], cwd, env, 64 << 20);
   return raw.split('\0').filter(Boolean);
 }
 
