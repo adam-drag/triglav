@@ -13,6 +13,7 @@
  */
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { GENERATED_PATHSPEC } from '../src/generated-paths.ts';
 import { codexMcpDisableAllArgs } from './research-run.ts';
 import { changedRanges, type FileRanges } from '../src/review-ranges.ts';
 import { BASE_BRANCH, type ChangedPaths, type RulesSummary } from '../src/review-rules.ts';
@@ -191,7 +192,7 @@ export async function worktreeDiff(o: { cwd: string; base: string; head: string;
   await git(['cat-file', '-e', `${o.base}^{commit}`], o.cwd, o.env);
   if (o.mergeBaseOf !== undefined) await checkMergeBase({ cwd: o.cwd, base: o.base, head: o.head, branch: o.mergeBaseOf, env: o.env });
   if (o.ancestorOnly) await checkAncestor(o);
-  const diff = await git(['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ', '--unified=5', o.base, o.head], o.cwd, o.env, 256 << 20);
+  const diff = await git(['diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none', '--no-relative', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--output-indicator-new=+', '--output-indicator-old=-', '--output-indicator-context= ', '--unified=5', o.base, o.head, '--', ...GENERATED_PATHSPEC], o.cwd, o.env, 256 << 20);
   if (diff.length > MAX_DIFF_CHARS) throw new Error(`the diff has ${diff.length} characters, over the limit of ${MAX_DIFF_CHARS}. Split the change into smaller reviews (a later base_sha) so every line is read.`);
   // The lines this diff changed, for the server's location label; null when they cannot be read exactly or are over the caps.
   return { diff, ranges: changedRanges(diff) };
