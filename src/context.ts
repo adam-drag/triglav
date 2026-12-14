@@ -4,6 +4,7 @@ import { withTx } from './db.ts';
 import type { Clock } from './lib.ts';
 import type { LinearSource } from './linear.ts';
 import type { FigmaSource } from './figma.ts';
+import type { JiraSource } from './jira.ts';
 
 /** Fixed policy values. They are constants until a real need for configuration appears. */
 export const POLICY = {
@@ -83,14 +84,16 @@ export interface Ctx {
   figma: FigmaSource | null;
   /** The morning check of linked Figma files: local time and zone (src/figma.ts, figmaSyncFromEnv). */
   figmaSync: { at: string; zone: string };
+  /** Jira's REST API, or null when JIRA_SITE, JIRA_EMAIL and JIRA_API_TOKEN are not all set (src/jira.ts). */
+  jira: JiraSource | null;
   bus: EventEmitter;
   baseUrl: string;
 }
 
-export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; figma?: FigmaSource | null; figmaSync?: { at: string; zone: string }; baseUrl: string }): Ctx {
+export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; figma?: FigmaSource | null; figmaSync?: { at: string; zone: string }; jira?: JiraSource | null; baseUrl: string }): Ctx {
   const bus = new EventEmitter();
   bus.setMaxListeners(0);
-  return { ...opts, figma: opts.figma ?? null, figmaSync: opts.figmaSync ?? { at: '07:00', zone: 'UTC' }, bus };
+  return { ...opts, figma: opts.figma ?? null, figmaSync: opts.figmaSync ?? { at: '07:00', zone: 'UTC' }, jira: opts.jira ?? null, bus };
 }
 
 /** Runs fn in a transaction and wakes waiters after commit. */
