@@ -752,6 +752,8 @@ Work through these steps in order. The diff is only the starting point: most rea
 6. **Tests.** New logic needs a test that fails without it. A test that cannot fail, mocks away the thing it claims to check, or leaves out the error path is a finding.
 7. **Verify, then group.** Open the lines of every candidate finding again and drop it if you cannot point at the code that breaks. Then group by pattern: one defect that appears at several places is one finding with every site. Search for more sites of the same pattern before you write it down.
 
+Generated \`*.po\` translation catalogs are left out of the diff on purpose. Do not Read, Grep or Glob them, and do not report a missing translation: search the source that uses the string instead.
+
 Do not report problems the diff did not touch or cause, style, naming or taste, or anything you did not read.${o.lens ? lensSection(o.lens) : ''}
 
 ## Findings

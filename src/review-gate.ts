@@ -169,7 +169,7 @@ export async function requestCopilotReview(ctx: Ctx, agent: Agent, input: { assi
       if (qualifying(last) === 0) throw conflict(`No Copilot review: round ${last.round_no} on PR ${input.pr} left no P0-P2 finding that was not "Previously missed". Fix the rest locally, pass the local gate and finish.`);
       if (last.head_sha === input.headSha) throw conflict(`No Copilot review: ${input.headSha.slice(0, 12)} is the head of round ${last.round_no}. Fix the findings, pass the local gate on the new head, then ask.`);
       if (input.fixLines === undefined || input.prLines === undefined) {
-        throw invalid(`Round ${rounds.length + 1} needs fix_lines and pr_lines: the changed lines (added plus deleted) of git diff --numstat ${last.head_sha} ${input.headSha}, and of the PR at ${last.head_sha} (from its merge base with origin/${job.base_branch}).`);
+        throw invalid(`Round ${rounds.length + 1} needs fix_lines and pr_lines: the changed lines (added plus deleted, generated *.po files left out) of git diff --numstat ${last.head_sha} ${input.headSha} -- . ':(exclude,glob)**/*.po', and of the PR at ${last.head_sha} (from its merge base with origin/${job.base_branch}).`);
       }
       if (!fixNeedsCopilot(input.fixLines, input.prLines)) {
         throw conflict(

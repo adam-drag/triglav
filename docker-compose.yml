@@ -34,6 +34,9 @@ services:
       FIGMA_SYNC_TZ: ${FIGMA_SYNC_TZ:-}
       BUILDKITE_API_TOKEN: ${BUILDKITE_API_TOKEN:-}
       BUILDKITE_ORGS: ${BUILDKITE_ORGS:-}
+      JIRA_SITE: ${JIRA_SITE:-}
+      JIRA_EMAIL: ${JIRA_EMAIL:-}
+      JIRA_API_TOKEN: ${JIRA_API_TOKEN:-}
       ORCH_BIND: 0.0.0.0
       ORCH_PORT: "7400"
       # The agents' and the runner's address on this machine. It must stay a loopback URL; the server refuses another.

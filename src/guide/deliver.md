@@ -27,8 +27,8 @@ The local gate applies in every mode, also when no Copilot round runs: `submit_r
    `gh api repos/<repo>/pulls/<pr>/reviews --paginate --jq '.[] | select(.user.login == "copilot-pull-request-reviewer[bot]") | .id'`
    Never track reviews by time, only by id. Triage every review that is not in `seen` before you request a new one. A review that Copilot wrote on its own counts as a round: call `request_copilot_review` for the head it reviewed, with the fix size from step 3 from round 2 on (bookkeeping only: do not run the `gh` request), then read it and call `record_copilot_result` as in steps 5 to 7. If the server refuses that call, read the reason: the loop may already be over, or that head never passed the local gate (then fix and gate it before anything else). When it refuses because the fix was small, still triage that review and fix its valid findings locally; it is not a round.
 3. **Ask the server, then request the review.** Call `request_copilot_review` with `pr` and the full `head_sha` of the PR head. From round 2 on, also send the size of the fix, with `<prev>` the head of the previous round and `<head>` the PR head:
-   - `fix_lines`: `git diff --numstat <prev> <head> | awk '{n+=$1+$2} END{print n+0}'`
-   - `pr_lines`: `git diff --numstat $(git merge-base origin/<base branch> <prev>) <prev> | awk '{n+=$1+$2} END{print n+0}'`
+   - `fix_lines`: `git diff --numstat <prev> <head> -- . ':(exclude,glob)**/*.po' | awk '{n+=$1+$2} END{print n+0}'`
+   - `pr_lines`: `git diff --numstat $(git merge-base origin/<base branch> <prev>) <prev> -- . ':(exclude,glob)**/*.po' | awk '{n+=$1+$2} END{print n+0}'`
    Only when it answers ok, run:
    `gh pr edit <pr> --add-reviewer "@copilot"`
    If the server refuses, the reason says why (no passing local review on that head, 3 rounds used, approval recommended, no qualifying finding left, the last round has no recorded result, or the fix is too small for another round). Do not request Copilot with `gh` anyway. If the `gh` command fails on a draft PR, mark the PR ready as in step 1 and retry once. If it fails again, report the error in a blocker and stop.
