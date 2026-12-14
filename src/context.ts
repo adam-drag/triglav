@@ -4,6 +4,7 @@ import { withTx } from './db.ts';
 import type { Clock } from './lib.ts';
 import type { LinearSource } from './linear.ts';
 import type { FigmaSource } from './figma.ts';
+import type { BuildkiteSource } from './buildkite.ts';
 
 /** Fixed policy values. They are constants until a real need for configuration appears. */
 export const POLICY = {
@@ -83,14 +84,18 @@ export interface Ctx {
   figma: FigmaSource | null;
   /** The morning check of linked Figma files: local time and zone (src/figma.ts, figmaSyncFromEnv). */
   figmaSync: { at: string; zone: string };
+  /** Buildkite's REST API, or null when BUILDKITE_API_TOKEN is not set (src/buildkite.ts). */
+  buildkite: BuildkiteSource | null;
+  /** The organizations Buildkite reads may name (BUILDKITE_ORGS); empty means any the token can see. */
+  buildkiteOrgs: string[];
   bus: EventEmitter;
   baseUrl: string;
 }
 
-export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; figma?: FigmaSource | null; figmaSync?: { at: string; zone: string }; baseUrl: string }): Ctx {
+export function createCtx(opts: { pool: Pool; clock: Clock; linear: LinearSource | null; figma?: FigmaSource | null; figmaSync?: { at: string; zone: string }; buildkite?: BuildkiteSource | null; buildkiteOrgs?: string[]; baseUrl: string }): Ctx {
   const bus = new EventEmitter();
   bus.setMaxListeners(0);
-  return { ...opts, figma: opts.figma ?? null, figmaSync: opts.figmaSync ?? { at: '07:00', zone: 'UTC' }, bus };
+  return { ...opts, figma: opts.figma ?? null, figmaSync: opts.figmaSync ?? { at: '07:00', zone: 'UTC' }, buildkite: opts.buildkite ?? null, buildkiteOrgs: opts.buildkiteOrgs ?? [], bus };
 }
 
 /** Runs fn in a transaction and wakes waiters after commit. */

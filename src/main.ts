@@ -5,6 +5,7 @@ import { createPool, migrate } from './db.ts';
 import { systemClock } from './lib.ts';
 import { LinearGraphql } from './linear.ts';
 import { FigmaRest, figmaSyncFromEnv } from './figma.ts';
+import { buildkiteSourceFromEnv } from './buildkite.ts';
 import { startScheduler } from './scheduler.ts';
 import { buildServer } from './server.ts';
 
@@ -49,7 +50,9 @@ const linear = process.env.LINEAR_API_KEY ? new LinearGraphql(process.env.LINEAR
 // FIGMA_TOKEN is read by the server only: agent processes and the runner never receive it (staffStartEnv drops it).
 const figma = process.env.FIGMA_TOKEN ? new FigmaRest(process.env.FIGMA_TOKEN) : null;
 const figmaSync = figmaSyncFromEnv(process.env);
-const ctx = createCtx({ pool, clock: systemClock, linear, figma, figmaSync, baseUrl });
+// BUILDKITE_API_TOKEN is read by the server only, like FIGMA_TOKEN: staffStartEnv drops every BUILDKITE_* variable.
+const buildkite = buildkiteSourceFromEnv(process.env);
+const ctx = createCtx({ pool, clock: systemClock, linear, figma, figmaSync, buildkite: buildkite?.source ?? null, buildkiteOrgs: buildkite?.orgs ?? [], baseUrl });
 const transcriptDirs = { claude: process.env.ORCH_CLAUDE_DIR, codex: process.env.ORCH_CODEX_DIR };
 const webDir = join(import.meta.dirname, '..', 'web', 'dist');
 const app = buildServer(ctx, { enrollmentKey, runnerKey, passwordHash, webDir, transcriptDirs });

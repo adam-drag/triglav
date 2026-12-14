@@ -32,6 +32,8 @@ services:
       FIGMA_TOKEN: ${FIGMA_TOKEN:-}
       FIGMA_SYNC_AT: ${FIGMA_SYNC_AT:-}
       FIGMA_SYNC_TZ: ${FIGMA_SYNC_TZ:-}
+      BUILDKITE_API_TOKEN: ${BUILDKITE_API_TOKEN:-}
+      BUILDKITE_ORGS: ${BUILDKITE_ORGS:-}
       ORCH_BIND: 0.0.0.0
       ORCH_PORT: "7400"
       # The agents' and the runner's address on this machine. It must stay a loopback URL; the server refuses another.
