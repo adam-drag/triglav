@@ -2699,14 +2699,29 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
     }
   };
   const rows = data?.rows ?? [];
+  // Syncing lasts until the runner has read every PR, not just until the request returned.
+  const reading = rows.filter((r) => r.state === 'reading').length;
+  const syncing = busy || reading > 0;
   return (
     <section className="dash-card pq-card" data-testid="pr-queue">
       <div className="section-head pq-head-line">
         <h2>PR queue</h2>
         <span className="muted">{data ? `${rows.length} open ${rows.length === 1 ? 'PR' : 'PRs'}` : ''}</span>
         <span className="muted pq-synced">{data?.last_sync_at ? `Synced ${fmt(data.last_sync_at)}` : 'Not synced yet'}</span>
-        <button className="small" disabled={busy || syncBlocked || !data} onClick={() => void sync()}>
-          {busy ? 'Syncing...' : 'Sync now'}
+        <button
+          className="small"
+          disabled={syncing || syncBlocked || !data}
+          title={syncBlocked && !syncing && data?.sync_available_at ? `Sync again at ${fmt(data.sync_available_at)}` : undefined}
+          onClick={() => void sync()}
+          data-testid="pr-queue-sync"
+        >
+          {syncing ? (
+            <>
+              <span className="spinner" aria-hidden="true" /> Syncing{reading > 0 ? ` (${reading} left)` : ''}
+            </>
+          ) : (
+            'Sync now'
+          )}
         </button>
       </div>
       {error && <p className="error">{error}</p>}
@@ -2739,7 +2754,23 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
                 {r.judgement?.stale && <div className="pq-sub">checked at {r.judgement.checked_at_sha.slice(0, 7)}, head {r.head_sha ?? '-'}</div>}
               </div>
               <div>{r.blockers.length === 0 ? <span className="muted">nothing</span> : r.blockers.map((b, i) => <div key={i}>{b.kind.replaceAll('_', ' ')}, waits for {b.responsible}</div>)}</div>
-              <div>{r.overlap.length === 0 ? <span className="muted">none</span> : r.overlap.map((o) => <div className="pq-overlap" key={o.pr}>#{o.pr} also changes {o.paths.join(', ')}</div>)}</div>
+              <div>
+                {r.overlap.length === 0 ? (
+                  <span className="muted">none</span>
+                ) : (
+                  <>
+                    <div className="pq-overlap">Shares files with {r.overlap.map((o) => `#${o.pr}`).join(', ')}</div>
+                    <details className="pq-sub">
+                      <summary>{new Set(r.overlap.flatMap((o) => o.paths)).size} shared files</summary>
+                      {r.overlap.map((o) => (
+                        <div key={o.pr}>
+                          <span className="muted">#{o.pr}:</span> {o.paths.join(', ')}
+                        </div>
+                      ))}
+                    </details>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </>
