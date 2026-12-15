@@ -2754,7 +2754,23 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
                 {r.judgement?.stale && <div className="pq-sub">checked at {r.judgement.checked_at_sha.slice(0, 7)}, head {r.head_sha ?? '-'}</div>}
               </div>
               <div>{r.blockers.length === 0 ? <span className="muted">nothing</span> : r.blockers.map((b, i) => <div key={i}>{b.kind.replaceAll('_', ' ')}, waits for {b.responsible}</div>)}</div>
-              <div>{r.overlap.length === 0 ? <span className="muted">none</span> : r.overlap.map((o) => <div className="pq-overlap" key={o.pr}>#{o.pr} also changes {o.paths.join(', ')}</div>)}</div>
+              <div>
+                {r.overlap.length === 0 ? (
+                  <span className="muted">none</span>
+                ) : (
+                  <>
+                    <div className="pq-overlap">Shares files with {r.overlap.map((o) => `#${o.pr}`).join(', ')}</div>
+                    <details className="pq-sub">
+                      <summary>{new Set(r.overlap.flatMap((o) => o.paths)).size} shared files</summary>
+                      {r.overlap.map((o) => (
+                        <div key={o.pr}>
+                          <span className="muted">#{o.pr}:</span> {o.paths.join(', ')}
+                        </div>
+                      ))}
+                    </details>
+                  </>
+                )}
+              </div>
             </div>
           ))}
         </>
