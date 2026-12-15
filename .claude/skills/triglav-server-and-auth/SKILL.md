@@ -69,3 +69,7 @@ Numbered `NNN_name.sql` files applied in name order at start, one statement at a
 ## Tests
 
 `test/guide-cards.test.ts` (cards that state a server limit: message cap, lease, the two server-raised blockers; the review limits in `senior.md` and `deliver.md` are in `test/code-review.test.ts`). `GET /api/events` takes `job_id` and `limit` (integer 1 to 500, default 100, else 400) with the same zod style as `/api/board`; `test/coordination.test.ts`. `test/review-panel.test.ts` (route guard of the review panel routes), `test/public-listener.test.ts` (the public dashboard listener and its config), `test/protocol.test.ts`, `test/client-auth.test.ts`, `test/set-password.test.ts`, `test/setup.test.ts`, `test/chat-token-migration.test.ts`, `test/e2e.test.ts`; browser tests in `e2e/`.
+
+## Buildkite read (2026-12-15)
+
+Verified against the code on 2026-12-15 by `test/buildkite.test.ts`, which stubs `fetch`; no call went to Buildkite. `src/buildkite.ts` (config, build links, log cut, the REST client) and `src/buildkite-read.ts` (the read: a build, its jobs, the tails of up to `MAX_LOGS` failed jobs, quoted in `<buildkite_text>`). The tool `buildkite_build` is registered for Staff and Seniors with `agentTool` (a role check refuses other roles) and for the Architect with `tool`. `BUILDKITE_API_TOKEN` (and `BUILDKITE_ORGS`, an allow-list of org slugs) is read in `src/main.ts`; `staffStartEnv` drops `BUILDKITE_*`. No migration, no route.
