@@ -78,7 +78,7 @@ describe.skipIf(!TEST_DB_URL)('the PR queue judgement and wakes', () => {
       VALUES (?, ?, 'job_none', ?, ?, 'OPEN', ?, 'pass', ?)`, [rowId, initiativeId, PR(1201), t0, HEAD_A, JSON.stringify(['apps/api/a.go'])]);
     await exec(env.ctx.pool, `INSERT INTO launches (id, agent_id, kind, run_id, cwd, runtime, requested_at) VALUES (?, NULL, 'pr_queue', ?, '', 'gh', ?)`, [launch, rowId, t0]);
     const stdout = JSON.stringify({
-      state: 'OPEN', isDraft: false, reviewDecision: null, headRefOid: HEAD_B, mergedAt: null, title: 'Test PR', files: [{ path: 'apps/api/a.go' }], statusCheckRollup: [],
+      state: 'OPEN', isDraft: false, reviews: [], headRefOid: HEAD_B, mergedAt: null, title: 'Test PR', files: [{ path: 'apps/api/a.go' }], statusCheckRollup: [],
     });
     await recordPrQueueOutput(env.ctx, launch, { code: 0, stdout, stderr: '' });
     const events = await query(env.ctx.pool, 'SELECT kind FROM initiative_pr_queue_events WHERE initiative_id = ?', [initiativeId]);

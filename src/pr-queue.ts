@@ -18,6 +18,8 @@ import {
   parsePrQueueOutput,
   prQueueArgs,
   queueChanges,
+  reviewOf,
+  type ReviewState,
   syncAllowed,
   SYNC_MIN_GAP_MS,
   type CiState,
@@ -40,7 +42,7 @@ export type PrQueueRow = {
   card_key: string | null;
   state: 'reading' | 'OPEN' | 'refused';
   draft: boolean | null;
-  review_decision: string | null;
+  review: { state: ReviewState; approvers: string[]; changers: string[] } | null;
   head_sha: string | null;
   ci: CiState | null;
   ci_failed: string[];
@@ -61,6 +63,11 @@ function toDate(v: unknown): Date {
 /** The number of a PR from its URL, or 0 when the URL is not one (never stored: the sync checks it). */
 function numberOf(url: string): number {
   return parsePrUrl(url)?.number ?? 0;
+}
+
+/** A comma-separated list of logins from a row, or none. */
+function namesOf(v: unknown): string[] {
+  return v ? String(v).split(', ').filter(Boolean) : [];
 }
 
 function filesOf(json: unknown): string[] {
@@ -139,11 +146,12 @@ export async function recordPrQueueOutput(ctx: Ctx, launchId: string, body: { co
     if (!out) return storeFailure(conn, rowId, 'The PR data was not in the expected shape.', now);
     const { ci, failed } = ciOf(out.statusCheckRollup);
     const paths = out.files.map((f) => f.path);
+    const review = reviewOf(out.reviews, out.headRefOid);
     await exec(
       conn,
-      `UPDATE initiative_pr_facts SET read_at = ?, state = ?, draft = ?, review_decision = ?, head_sha = ?, merged_at = ?, title = ?,
+      `UPDATE initiative_pr_facts SET read_at = ?, state = ?, draft = ?, review_decision = ?, approvers = ?, changers = ?, head_sha = ?, merged_at = ?, title = ?,
          ci = ?, ci_failed = ?, files_json = ?, error = NULL WHERE id = ?`,
-      [now, out.state, out.isDraft ? 1 : 0, out.reviewDecision, out.headRefOid, out.mergedAt, out.title.slice(0, 300), ci, failed.join(', ').slice(0, 2000), JSON.stringify(paths), rowId],
+      [now, out.state, out.isDraft ? 1 : 0, review.state, review.approvers.join(', ').slice(0, 300), review.changers.join(', ').slice(0, 300), out.headRefOid, out.mergedAt, out.title.slice(0, 300), ci, failed.join(', ').slice(0, 2000), JSON.stringify(paths), rowId],
     );
     // What changed since the last read, for the Architect's next wake (src/pr-queue.ts flushPrQueueWakes). Other PRs are the open ones read.
     const row = await queryOne(conn, 'SELECT initiative_id, pr_url, prev_state, prev_head_sha, prev_ci, prev_files_json FROM initiative_pr_facts WHERE id = ?', [rowId]);
@@ -201,7 +209,7 @@ export async function prQueueOf(ctx: Ctx, key: string) {
       card_key: cardOf?.card_key ?? null,
       state: !f.read_at ? 'reading' : f.error ? 'refused' : 'OPEN',
       draft: f.draft === null || f.draft === undefined ? null : Boolean(f.draft),
-      review_decision: f.review_decision ? String(f.review_decision) : null,
+      review: f.review_decision ? { state: String(f.review_decision) as ReviewState, approvers: namesOf(f.approvers), changers: namesOf(f.changers) } : null,
       head_sha: f.head_sha ? String(f.head_sha).slice(0, 7) : null,
       ci: (f.ci as CiState | null) ?? null,
       ci_failed: f.ci_failed ? String(f.ci_failed).split(', ').filter(Boolean) : [],

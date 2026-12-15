@@ -11,18 +11,20 @@ import {
   overlapOf,
   parsePrQueueOutput,
   prQueueArgs,
+  isBotLogin,
   queueChanges,
+  reviewOf,
   syncAllowed,
   WAKE_WINDOW_MS,
 } from '../src/pr-queue-facts.ts';
 
 const SHA = 'a'.repeat(40);
-const base = { state: 'OPEN', isDraft: false, reviewDecision: null, headRefOid: SHA, mergedAt: null, title: 'Add table', files: [{ path: 'apps/api/x.go' }], statusCheckRollup: [] };
+const base = { state: 'OPEN', isDraft: false, reviews: [], headRefOid: SHA, mergedAt: null, title: 'Add table', files: [{ path: 'apps/api/x.go' }], statusCheckRollup: [] };
 const run = (conclusion: string | null, status = 'COMPLETED', name = 'unit') => ({ __typename: 'CheckRun', name, status, conclusion });
 
 describe('prQueueArgs', () => {
   it('builds the fixed gh pr view argv with the queue fields', () => {
-    expect(prQueueArgs(1201, 'acme/app')).toEqual(['pr', 'view', '1201', '-R', 'acme/app', '--json', 'state,isDraft,reviewDecision,headRefOid,mergedAt,title,files,statusCheckRollup']);
+    expect(prQueueArgs(1201, 'acme/app')).toEqual(['pr', 'view', '1201', '-R', 'acme/app', '--json', 'state,isDraft,reviews,headRefOid,mergedAt,title,files,statusCheckRollup']);
   });
   it('refuses a number that is not a positive integer and a slug that is not owner/name', () => {
     expect(() => prQueueArgs(0, 'acme/app')).toThrow();
@@ -196,5 +198,41 @@ describe('the wake window', () => {
       { initiative_id: 'b', at: new Date(t0.getTime() + 200_000) },
     ];
     expect(dueInitiatives(oldest, new Date(t0.getTime() + 130_000))).toEqual(['a']);
+  });
+});
+
+describe('approval counts only people', () => {
+  const rv = (login: string | null, state: string, oid = HEAD_A, at = '2026-12-15T10:00:00Z') => ({
+    author: login === null ? null : { login }, state, commit: { oid }, submittedAt: at,
+  });
+  it('a bot is not a person: Copilot and [bot] logins are recognised, a person is not', () => {
+    expect(isBotLogin('copilot-pull-request-reviewer[bot]')).toBe(true);
+    expect(isBotLogin('Copilot')).toBe(true);
+    expect(isBotLogin('github-actions[bot]')).toBe(true);
+    expect(isBotLogin('adam-drag')).toBe(false);
+  });
+  it('a bot approval alone is not approved', () => {
+    expect(reviewOf([rv('copilot-pull-request-reviewer[bot]', 'APPROVED'), rv('Copilot', 'APPROVED')], HEAD_A)).toEqual({ state: 'none', approvers: [], changers: [] });
+  });
+  it('a real person approving the current head is approved, and is named', () => {
+    expect(reviewOf([rv('alice', 'APPROVED')], HEAD_A)).toEqual({ state: 'approved', approvers: ['alice'], changers: [] });
+  });
+  it('an approval on an older commit does not count', () => {
+    expect(reviewOf([rv('alice', 'APPROVED', HEAD_B)], HEAD_A).state).toBe('none');
+  });
+  it('a later changes request from the same person replaces their approval', () => {
+    const r = reviewOf([rv('alice', 'APPROVED', HEAD_A, '2026-12-15T10:00:00Z'), rv('alice', 'CHANGES_REQUESTED', HEAD_A, '2026-12-15T11:00:00Z')], HEAD_A);
+    expect(r).toEqual({ state: 'changes_requested', approvers: [], changers: ['alice'] });
+  });
+  it('a comment does not change an approval, and a dismissed review clears it', () => {
+    expect(reviewOf([rv('alice', 'APPROVED'), rv('alice', 'COMMENTED', HEAD_A, '2026-12-15T12:00:00Z')], HEAD_A).state).toBe('approved');
+    expect(reviewOf([rv('alice', 'APPROVED'), rv('alice', 'DISMISSED', HEAD_A, '2026-12-15T12:00:00Z')], HEAD_A).state).toBe('none');
+  });
+  it('a changes request from a person blocks even with another person approving', () => {
+    const r = reviewOf([rv('alice', 'APPROVED'), rv('bob', 'CHANGES_REQUESTED')], HEAD_A);
+    expect(r).toEqual({ state: 'changes_requested', approvers: ['alice'], changers: ['bob'] });
+  });
+  it('a ghost reviewer (no author) counts for nothing', () => {
+    expect(reviewOf([rv(null, 'APPROVED')], HEAD_A).state).toBe('none');
   });
 });
