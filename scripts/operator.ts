@@ -10,7 +10,7 @@
  * Kept apart from runner.ts, which has a top-level loop, so the tests can import it.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { ARCHITECT_HOST_SERVER, ARCHITECT_MCP_SERVER, architectArgs, architectPrompt, checkoutRefusal } from '../src/architect-args.ts';
@@ -29,6 +29,16 @@ const SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_TEXT = 16_000;
 /** A process nobody talks to for this long is ended. The conversation is kept, so the next message starts it again where it left off. */
 export const IDLE_MS = 20 * 60_000;
+/**
+ * An Architect's process lives longer, so it can compact while its one-hour prompt cache is still warm. A wake after the
+ * cache expired writes the whole conversation to the cache again (2x input), and in ideal-run-rate-2 (2026-12) those 23
+ * rewrites of 54k to 373k tokens were about a quarter of the Architect's cost. Compacted, the next one writes about 40k.
+ */
+export const ARCHITECT_IDLE_MS = 55 * 60_000;
+/** How long after its last turn an idle Architect compacts: inside the one-hour cache, with time for the compaction itself. */
+export const COMPACT_AFTER_MS = 50 * 60_000;
+/** An Architect compacts when idle only above this context: below it a cold wake costs little, and a summary loses detail. */
+export const COMPACT_MIN_TOKENS = 100_000;
 /** The pause after a turn end that leaves nothing to answer, before the chat says idle: a late turn's init arrives within about 0.1 s (probe); the margin is for a slow start. */
 export const SETTLE_MS = 3000;
 
@@ -44,7 +54,9 @@ export type OperatorEvent =
   | { type: 'state'; state: 'idle' | 'working' | 'stopped' }
   | { type: 'usage'; windows: { window: string; used: number; resets_at: number | null }[] }
   | { type: 'action_result'; action_id: string; ok: boolean; text: string }
-  | { type: 'replies_clear' };
+  | { type: 'replies_clear' }
+  /** The conversation compacted (idle or automatic): Triglav forgets the reads the Architect could no longer see (src/repeat-reads.ts). */
+  | { type: 'compacted' };
 
 const ACTION_ID = /^act_[0-9a-f]{16}$/;
 /** The short id `claude agents --json` shows for a background session. */
@@ -96,12 +108,12 @@ export const ARCHITECT_HOST_MCP_SCRIPT = join(import.meta.dirname, 'architect-ho
  * The Architect's `--mcp-config`: its initiative tools with the chat token, and the host server with the initiative's
  * repositories (slug, GitHub slug, worktree, checkout) in its environment. A private file, like the Operator's.
  */
-export function architectMcpConfig(o: { mcpUrl: string; token: string; repos?: HostRepo[] }): string {
+export function architectMcpConfig(o: { mcpUrl: string; token: string; repos?: HostRepo[]; epochPath?: string }): string {
   if (!TOKEN.test(o.token)) throw new Error('bad chat token');
   return JSON.stringify({
     mcpServers: {
       [ARCHITECT_MCP_SERVER]: { type: 'http', url: o.mcpUrl, headers: { Authorization: `Bearer ${o.token}` } },
-      [ARCHITECT_HOST_SERVER]: { type: 'stdio', command: process.execPath, args: [ARCHITECT_HOST_MCP_SCRIPT], env: { ARCHITECT_HOST_REPOS: JSON.stringify(o.repos ?? []) } },
+      [ARCHITECT_HOST_SERVER]: { type: 'stdio', command: process.execPath, args: [ARCHITECT_HOST_MCP_SCRIPT], env: { ARCHITECT_HOST_REPOS: JSON.stringify(o.repos ?? []), ...(o.epochPath ? { ARCHITECT_HOST_EPOCH: o.epochPath } : {}) } },
     },
   });
 }
@@ -188,18 +200,27 @@ function describeTool(name: string, input: any): string {
  * What one line of the process's stream-json output means for the dashboard. A "turn_end" marks the end of a reply,
  * which the caller counts, because the Client can send a second message while the first is still being answered.
  */
-export function translate(msg: any): (OperatorEvent | { type: 'turn_end'; error: string | null })[] {
+export function translate(msg: any): (OperatorEvent | { type: 'turn_end'; error: string | null } | { type: 'context'; tokens: number })[] {
   switch (msg?.type) {
     case 'system':
+      if (msg.subtype === 'compact_boundary') {
+        const after = Number(msg.compact_metadata?.post_tokens);
+        return [...(Number.isFinite(after) && after >= 0 ? [{ type: 'context' as const, tokens: after }] : []), { type: 'compacted' }];
+      }
       return msg.subtype === 'init' && typeof msg.session_id === 'string' ? [{ type: 'session', session_id: msg.session_id }] : [];
     case 'stream_event': {
       const d = msg.event?.type === 'content_block_delta' ? msg.event.delta : null;
       return d?.type === 'text_delta' && d.text ? [{ type: 'delta', text: d.text }] : [];
     }
-    case 'assistant':
-      return (msg.message?.content ?? []).flatMap((b: any) =>
+    case 'assistant': {
+      const shown = (msg.message?.content ?? []).flatMap((b: any) =>
         b.type === 'text' && b.text?.trim() ? [{ type: 'message' as const, role: 'operator' as const, text: b.text }] : b.type === 'tool_use' ? [{ type: 'message' as const, role: 'tool' as const, text: describeTool(b.name, b.input) }] : [],
       );
+      // The context this call read: what the runner weighs before an idle compaction. Never posted.
+      const u = msg.message?.usage;
+      const tokens = u ? [u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens].reduce((sum: number, n: unknown) => sum + (Number.isFinite(n) ? Number(n) : 0), 0) : 0;
+      return tokens > 0 ? [{ type: 'context' as const, tokens }, ...shown] : shown;
+    }
     case 'result':
       return [{ type: 'turn_end', error: msg.is_error ? String(msg.result ?? msg.subtype ?? 'error').slice(0, 500) : null }];
     case 'rate_limit_event': {
@@ -240,10 +261,17 @@ type Chat = {
   sending: Promise<unknown>;
   /** A message with `restart` reached a process that was mid-turn: it ends when that turn is over, so the next start reads the new settings. */
   restartAfter?: boolean;
+  /** An Architect: it compacts when idle and lives ARCHITECT_IDLE_MS. */
+  architect: boolean;
+  /** The context of the latest model call, in tokens (see translate). */
+  context: number;
+  compact: NodeJS.Timeout | null;
+  /** The file the host server reads to know the conversation compacted (scripts/architect-host-mcp.ts), and its count. */
+  epoch: { file: PrivateFile; n: number } | null;
 };
 
 /** `home` bounds the repositories an Architect may read; `initiatives` is where their worktrees live (the runner sets both). */
-export type OperatorOptions = { base: string; key: string; bin: string; cwd: string; logs: string; model: string; effort: string; idleMs?: number; /** How long after the last turn ends the runner waits for a late turn before it says idle (default SETTLE_MS; a test shortens it). */ settleMs?: number; log?: (...a: unknown[]) => void; home?: string; initiatives?: string; /** The gh binary for a confirmed mark_pr_ready (a test passes a stub). */ gh?: string };
+export type OperatorOptions = { base: string; key: string; bin: string; cwd: string; logs: string; model: string; effort: string; idleMs?: number; /** When an idle Architect compacts (default COMPACT_AFTER_MS; a test shortens it). */ compactAfterMs?: number; /** How long after the last turn ends the runner waits for a late turn before it says idle (default SETTLE_MS; a test shortens it). */ settleMs?: number; log?: (...a: unknown[]) => void; home?: string; initiatives?: string; /** The gh binary for a confirmed mark_pr_ready (a test passes a stub). */ gh?: string };
 
 export class OperatorChats {
   private chats = new Map<string, Chat>();
@@ -394,13 +422,44 @@ export class OperatorChats {
       chat.dropped = [];
       if (chat.restartAfter) return this.stop(id);
       this.emit(id, chat, { type: 'state', state: 'idle' });
-      chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? IDLE_MS);
+      chat.idle = setTimeout(() => this.stop(id), this.o.idleMs ?? (chat.architect ? ARCHITECT_IDLE_MS : IDLE_MS));
+      if (chat.architect && chat.context >= COMPACT_MIN_TOKENS) chat.compact = setTimeout(() => this.compactIdle(id, chat), this.o.compactAfterMs ?? COMPACT_AFTER_MS);
     }, this.o.settleMs ?? SETTLE_MS);
   }
 
-  private deliver(cmd: OperatorCommand, chat: Chat) {
+  /**
+   * An idle Architect with a large context compacts before its prompt cache expires (probe, Claude Code 2.1.347: `/compact`
+   * written as a user message compacts and ends with a result, like a turn). Its entry on `turns` is not the Client's, so it
+   * clears no replies; the chat stays idle in the room. A message that comes first cancels it.
+   */
+  private compactIdle(id: string, chat: Chat) {
+    chat.compact = null;
+    if (chat.stopping || this.chats.get(id) !== chat || this.busy(chat)) return;
+    chat.turns.push(false);
+    // Once per idle spell: a compaction that fails, or reports no size, must not run again every 50 minutes.
+    chat.context = 0;
+    chat.child.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: '/compact' } }) + '\n');
+  }
+
+  /** The conversation compacted: the host server and Triglav forget the reads it can no longer see. */
+  private compacted(id: string, chat: Chat) {
+    if (chat.epoch) {
+      try {
+        writeFileSync(chat.epoch.file.path, String(++chat.epoch.n), { mode: 0o600 });
+      } catch {}
+    }
+    this.emit(id, chat, { type: 'compacted' });
+  }
+
+  private clearTimers(chat: Chat) {
     if (chat.idle) clearTimeout(chat.idle);
+    if (chat.compact) clearTimeout(chat.compact);
     chat.idle = null;
+    chat.compact = null;
+  }
+
+  private deliver(cmd: OperatorCommand, chat: Chat) {
+    this.clearTimers(chat);
     chat.turns.push(cmd.from_client !== false);
     // A message written in the pause after a turn end starts its pause over: its turn starts about 0.1 s after it is read.
     if (chat.settle) this.armSettle(cmd.chat_id, chat);
@@ -429,6 +488,7 @@ export class OperatorChats {
     const who = whoOf(cmd);
     let cwd = this.o.cwd;
     let notes: string[] = [];
+    let epoch: PrivateFile | null = null;
     try {
       if (cmd.chat_kind === 'architect') {
         // An Architect reads only its initiative's worktrees at origin/<base>, prepared (fetched) now, before the token exists,
@@ -451,13 +511,20 @@ export class OperatorChats {
         if (this.abandon(id, cancelled, revoke)) return null;
         // The host server reads only these folders and slugs: the prepared worktrees and the checkouts that passed the checks above.
         const hostRepos = trees.map((t): HostRepo => ({ slug: t.slug, github: a.repos.find((r) => r.slug === t.slug)?.github ?? null, worktree: t.sha ? t.path : null, checkout: t.checkout }));
-        config = writePrivateFile('architect-mcp.json', architectMcpConfig({ mcpUrl: `${this.o.base}/architect/mcp`, token, repos: hostRepos }));
+        epoch = writePrivateFile('architect-epoch', '0');
+        try {
+          config = writePrivateFile('architect-mcp.json', architectMcpConfig({ mcpUrl: `${this.o.base}/architect/mcp`, token, repos: hostRepos, epochPath: epoch.path }));
+        } catch (e) {
+          epoch.remove();
+          throw e;
+        }
         try {
           const prompt = architectPrompt(readFileSync(ARCHITECT_CARD, 'utf8'), a, trees.filter((t) => t.sha || t.note || t.checkout));
           const checkouts = trees.flatMap((t) => (t.checkout ? [t.checkout] : []));
           args = architectArgs({ model: a.model, effort: a.effort, sessionId: cmd.session_id, mcpConfigPath: config.path, root: dir, worktrees: ready.map((t) => t.path), home: this.o.home, checkouts, systemPrompt: prompt });
         } catch (e) {
           config.remove();
+          epoch.remove();
           throw e;
         }
       } else {
@@ -478,7 +545,7 @@ export class OperatorChats {
       return null;
     }
     const child = spawn(this.o.bin, args, { cwd, env: staffStartEnv(process.env), stdio: ['pipe', 'pipe', 'pipe'] });
-    const chat: Chat = { child, turns: [], consumed: null, dropped: [], rearms: 0, running: false, settle: null, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve() };
+    const chat: Chat = { child, turns: [], consumed: null, dropped: [], rearms: 0, running: false, settle: null, idle: null, stopping: false, stderr: '', queue: [], flush: null, sending: Promise.resolve(), architect: cmd.chat_kind === 'architect', context: 0, compact: null, epoch: epoch ? { file: epoch, n: 0 } : null };
     this.chats.set(id, chat);
     child.stderr.on('data', (d) => (chat.stderr = (chat.stderr + d).slice(-2000)));
     createInterface({ input: child.stdout }).on('line', (line) => {
@@ -491,8 +558,7 @@ export class OperatorChats {
       if ((msg as any)?.type === 'system' && (msg as any).subtype === 'init') {
         if (chat.settle) clearTimeout(chat.settle);
         chat.settle = null;
-        if (chat.idle) clearTimeout(chat.idle);
-        chat.idle = null;
+        this.clearTimers(chat);
         chat.running = true;
         // Claude Code answers the messages written before this line in the turn it starts or in the next one (an upper bound).
         chat.consumed = chat.turns.length;
@@ -507,7 +573,9 @@ export class OperatorChats {
         chat.dropped = [];
       }
       for (const e of translate(msg)) {
-        if (e.type !== 'turn_end') this.emit(id, chat, e);
+        if (e.type === 'context') chat.context = e.tokens;
+        else if (e.type === 'compacted') this.compacted(id, chat);
+        else if (e.type !== 'turn_end') this.emit(id, chat, e);
         else {
           // The turn answered at most the messages written before its init (see `consumed`). Without an init (none seen), one.
           chat.dropped = chat.turns.splice(0, chat.consumed ?? 1);
@@ -532,8 +600,9 @@ export class OperatorChats {
     for (const n of notes) this.emit(id, chat, { type: 'message', role: 'system', text: `Code for the Architect: ${n}` });
     child.on('close', (code) => {
       config.remove();
+      epoch?.remove();
       revoke();
-      if (chat.idle) clearTimeout(chat.idle);
+      this.clearTimers(chat);
       if (chat.settle) clearTimeout(chat.settle);
       const replaced = this.chats.has(id) && this.chats.get(id) !== chat;
       if (!replaced) this.chats.delete(id);

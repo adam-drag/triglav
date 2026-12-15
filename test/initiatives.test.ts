@@ -120,13 +120,14 @@ describe.skipIf(!TEST_DB_URL)('initiatives', () => {
     const theirs = await r.call('get_design', { initiative: other.key });
     expect(theirs).toMatchObject({ error: true, body: { message: expect.stringMatching(/only/) } });
     expect(JSON.stringify(theirs)).not.toContain('which host');
-    expect((await r.call('get_initiative')).body.result).toMatchObject({ key: r.key, current_version: 1 });
+    const initiative = (await r.call('get_initiative')).body.result;
+    expect(initiative).toMatchObject({ key: r.key, current_version: 1 });
     expect((await r.call('list_blockers', {})).body.result).toEqual({ blockers: [], next: null });
     // get_pr_queue and update_pr_queue are the PR queue's judgement tools (the Architect's write is a judgement, not a design version). Its tools are the nineteen initiative tools (jira_search and jira_get_issue read Jira, the Jira feature) (get_job and get_code_review read its jobs, post_message posts on them, read_report is the phase 5 addition, list_blockers the blocker one, decide_blocker
     // auto mode's, refused while auto mode is off, suggest_replies the D10 one, propose_action the commands one), and the two
     // kinds of chat never share actions.
     expect((await r.client.listTools()).tools.map((t) => t.name).sort()).toEqual(['answer_release_notes', 'answer_staff_question', 'buildkite_build', 'decide_blocker', 'escalate', 'get_code_review', 'get_design', 'get_initiative', 'get_job', 'get_pr_queue', 'jira_get_issue', 'jira_search', 'list_blockers', 'post_message', 'propose_action', 'propose_addendum', 'propose_design_revision', 'read_figma', 'read_report', 'read_thread', 'suggest_replies', 'update_pr_queue']);
-    expect((await r.call('get_initiative')).body.result.auto_mode).toEqual({ on: false, until: null });
+    expect(initiative.auto_mode).toEqual({ on: false, until: null });
     const { proposeAction } = await import('../src/operator-actions.ts');
     const op = await createChat(env.ctx, { text: 'hi' });
     await drain();
@@ -158,11 +159,14 @@ describe.skipIf(!TEST_DB_URL)('initiatives', () => {
     expect(after.updated_in).toEqual({ D2: 2, 'O-host': 2 });
     expect((await versionDiff(env.ctx, r.key, 2)).blocks.map((b) => b.id)).toEqual(['D2', 'O-host']);
     expect(await queryOne(env.ctx.pool, `SELECT state, applied_version FROM initiative_revisions WHERE id = ?`, [revision_id])).toEqual({ state: 'applied', applied_version: 2 });
-    // The Architect hears the outcome as a [Triglav] message, never as the Client's words.
+    // The Architect hears the outcome as a [Triglav] message, never as the Client's words. A confirmed result costs no turn:
+    // nothing is queued now, and the notice rides at the top of the next message it gets.
+    expect(await drain()).toEqual([]);
+    expect(((await getChat(env.ctx, r.chat_id, 'architect')) as any).messages.map((m: any) => m.role)).not.toContain('client');
+    const { sendChatMessage } = await import('../src/chat.ts');
+    await sendChatMessage(env.ctx, r.chat_id, { text: 'Next?' }, 'architect');
     const [told] = await drain();
-    expect(told).toMatchObject({ chat_id: r.chat_id, text: expect.stringMatching(/^\[Triglav\] The Client confirmed/) });
-    const roles = ((await getChat(env.ctx, r.chat_id, 'architect')) as any).messages.map((m: any) => m.role);
-    expect(roles).not.toContain('client');
+    expect(told).toMatchObject({ chat_id: r.chat_id, text: expect.stringMatching(/^\[Triglav\] Results since your last message, as data:\n\[Triglav\] The Client confirmed[^]*\n\nNext\?$/) });
 
     // A second click does nothing.
     await expect(decideAction(env.ctx, r.chat_id, card.id, 'confirm')).rejects.toThrow(/already/);

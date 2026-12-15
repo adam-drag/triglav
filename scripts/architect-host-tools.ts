@@ -73,11 +73,12 @@ const DIFF_SAFE = [...GIT_SAFE, '--src-prefix=a/', '--dst-prefix=b/'];
 /** A ref is read as a commit: a blob or tree SHA would print an object without a path, which the secret check cannot see. */
 const commit = (ref: string) => `${ref}^{commit}`;
 const pr = z.object({ repo: z.string().max(64), number: z.number().int().min(1).max(999_999_999) }).strict();
-const PR_FIELDS = 'number,title,state,isDraft,url,author,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,additions,deletions,changedFiles,files,labels,createdAt,updatedAt,mergedAt,mergeCommit,body';
+/** No statusCheckRollup: pr_checks reads the checks, and the rollup was a third of an average pr_view (ideal-run-rate-2, 2026-12). */
+const PR_FIELDS = 'number,title,state,isDraft,url,author,headRefName,headRefOid,baseRefName,mergeable,mergeStateStatus,reviewDecision,additions,deletions,changedFiles,files,labels,createdAt,updatedAt,mergedAt,mergeCommit,body';
 
 export const ARCHITECT_HOST_TOOLS = {
   pr_view: tool({
-    description: 'A pull request of one of your repositories: state, draft, head sha, base, review decision, mergeability, the check rollup, changed files, body. `gh pr view`.',
+    description: 'A pull request of one of your repositories: state, draft, head sha, base, review decision, mergeability, changed files, body. `gh pr view`. Its CI checks are in pr_checks.',
     schema: pr,
     command: (a, repos) => ({ bin: 'gh', args: ['pr', 'view', String(a.number), '-R', github(repos, a.repo), '--json', PR_FIELDS] }),
   }),

@@ -1,11 +1,12 @@
 import { tx, type Ctx } from './context.ts';
-import { publish, publishReplies, queueSend } from './chat-queue.ts';
+import { holdForNextSend, publish, publishReplies, queueSend } from './chat-queue.ts';
 import { exec, parseJson, query, queryOne, withTx, type Conn } from './db.ts';
 import { imageIdsOf, imagesOf, storeImages, type ChatImage } from './chat-images.ts';
 import { conflict, invalid, newId, newSecret, notFound, sha256 } from './lib.ts';
 import { initiativeById } from './initiatives.ts';
 import { effectiveRoleModel, fallbackFor } from './models.ts';
 import { recordClaudeUsage } from './telemetry.ts';
+import { forgetArchitectReads } from './repeat-reads.ts';
 
 /**
  * The Operator: a Claude Code session on the Client's machine that the Client talks to from the dashboard.
@@ -71,6 +72,20 @@ export async function notifyOperator(ctx: Ctx, chatId: string, visible: string, 
   if (cancelled) return;
   if (cleared) publishReplies(chatId, null);
   publish(chatId, { type: 'state', state: 'working' });
+}
+
+/**
+ * A result the Architect does not have to act on now (a request the Client confirmed that ran): the room shows it at once,
+ * and the Architect reads it at the start of the next message it gets, so it costs no turn of its own. Each turn re-reads
+ * the whole conversation; in ideal-run-rate-2 (2026-12) 50 of 124 wakes were only such a result.
+ */
+export async function holdNotice(ctx: Ctx, chatId: string, visible: string, toArchitect: string) {
+  const message = await tx(ctx, async (conn) => {
+    const m = await addMessage(conn, ctx, chatId, 'system', visible);
+    await holdForNextSend(conn, chatId, toArchitect);
+    return m;
+  });
+  publish(chatId, { type: 'message', message });
 }
 
 /** An initiative's Architect chat, made with the initiative (inside its import transaction). It starts on the first message. */
@@ -179,6 +194,8 @@ export async function issueChatToken(ctx: Ctx, chatId: string): Promise<string> 
   const token = newSecret('orch_chat_');
   const res = await exec(ctx.pool, `UPDATE chats SET token_hash = ? WHERE id = ?`, [sha256(token), chatId]);
   if (!res.affectedRows) throw notFound(`Chat ${chatId}`);
+  // A new process: the memo of repeated reads belonged to the one before (src/repeat-reads.ts).
+  forgetArchitectReads(chatId);
   return token;
 }
 
@@ -305,7 +322,8 @@ export type RunnerChatEvent =
   | { type: 'message'; role: 'operator' | 'tool' | 'system'; text: string }
   | { type: 'state'; state: ChatState }
   | { type: 'usage'; windows: { window: string; used: number; resets_at: number | null }[] }
-  | { type: 'replies_clear' };
+  | { type: 'replies_clear' }
+  | { type: 'compacted' };
 
 /** What the runner saw the Claude process do. */
 export async function ingestChatEvents(ctx: Ctx, chatId: string, events: RunnerChatEvent[]) {
@@ -320,6 +338,9 @@ export async function ingestChatEvents(ctx: Ctx, chatId: string, events: RunnerC
     } else if (e.type === 'replies_clear') {
       // The runner ended a turn while a queued Client message waits: a set this turn offered may belong to the answer before it.
       if ((await exec(ctx.pool, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId])).affectedRows > 0) publishReplies(chatId, null);
+    } else if (e.type === 'compacted') {
+      // The earlier results are gone from the conversation, so a repeated read must answer in full again.
+      forgetArchitectReads(chatId);
     } else if (e.type === 'usage') {
       for (const w of e.windows) {
         await recordClaudeUsage(ctx.pool, { window: w.window, used: w.used, resetsAt: w.resets_at ? new Date(w.resets_at * 1000) : null, at: ctx.clock.now(), source: 'stream' });

@@ -26,8 +26,25 @@ export async function assertJobOfInitiative(conn: Conn, initiativeId: string, jo
   throw forbidden(NOT_YOURS);
 }
 
+/**
+ * How many closed blockers get_job shows in full, newest first. A long job had 71 blockers, 39k characters of the reply,
+ * read again on every later call of the Architect (ideal-run-rate-2, 2026-12). Older closed ones keep their id, kind and dates.
+ */
+export const CLOSED_BLOCKERS_SHOWN = 10;
+
+/** Every open blocker in full; closed ones in full up to CLOSED_BLOCKERS_SHOWN, newest first, the rest without their text. */
+export function blockerViews(blockers: Record<string, any>[], all: boolean) {
+  const open = (b: Record<string, any>) => !b.resolved_at && !b.dismissed_at;
+  const time = (v: unknown) => (v ? new Date(v as string).getTime() : 0);
+  const shown = new Set(blockers.filter((b) => !open(b)).sort((x, y) => time(y.created_at) - time(x.created_at)).slice(0, all ? undefined : CLOSED_BLOCKERS_SHOWN).map((b) => b.id));
+  return blockers.map((b) => {
+    const brief = { id: b.id, kind: b.kind, raised_by: b.raised_by, created_at: b.created_at, resolved_at: b.resolved_at, dismissed_at: b.dismissed_at, open: open(b) };
+    return open(b) || shown.has(b.id) ? { ...brief, requested_decision: cut(b.requested_decision), recommendation: cut(b.recommendation), resolution: cut(b.resolution) } : { ...brief, text: 'left out: pass all_blockers' };
+  });
+}
+
 /** One job: status, plan and criteria, subjobs, Senior progress, deliveries, review packages and local code reviews, blockers, threads. */
-export async function architectJobView(conn: Conn, initiativeId: string, jobId: string) {
+export async function architectJobView(conn: Conn, initiativeId: string, jobId: string, o: { allBlockers?: boolean } = {}) {
   await assertJobOfInitiative(conn, initiativeId, jobId);
   const full = await getJob(conn, jobId);
   const j = full.job as Record<string, unknown>;
@@ -43,7 +60,7 @@ export async function architectJobView(conn: Conn, initiativeId: string, jobId: 
       return { id: r.id, round: r.round, summary: cut(r.summary), submitted_at: r.submitted_at, outcome: (r.verdict as { outcome?: string } | null)?.outcome ?? null };
     }),
     code_reviews: codeReviews,
-    blockers: full.blockers.map((b) => ({ id: b.id, kind: b.kind, requested_decision: cut(b.requested_decision), recommendation: cut(b.recommendation), raised_by: b.raised_by, created_at: b.created_at, resolved_at: b.resolved_at, dismissed_at: b.dismissed_at, open: !b.resolved_at && !b.dismissed_at, resolution: cut(b.resolution) })),
+    blockers: blockerViews(full.blockers, o.allBlockers === true),
     threads: full.threads,
   };
 }

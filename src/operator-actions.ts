@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { pokeAgent } from './agents.ts';
 import { dismissBlocker, resolveBlocker, resolveBlockerTx } from './blockers.ts';
 import { editAgent } from './agent-edit.ts';
-import { addMessage, notifyOperator, type ChatAction } from './chat.ts';
+import { addMessage, holdNotice, notifyOperator, type ChatAction } from './chat.ts';
 import { publish } from './chat-queue.ts';
 import { tx, type Ctx } from './context.ts';
 import { exec, query, queryOne, withTx, type Conn } from './db.ts';
@@ -363,7 +363,8 @@ export async function runAutoStart(ctx: Ctx, chatId: string, initiativeId: strin
   try {
     publish(chatId, { type: 'message', message: placed.message });
     await publishAction(ctx, placed.id);
-    await notifyOperator(ctx, chatId, `Done: ${result}`, `[Triglav] You ran this in auto mode, without the Client: ${text} Result: done. ${result}`);
+    // The Architect's own tool call already returned the start, so the notice waits for its next message (holdNotice).
+    await holdNotice(ctx, chatId, `Done: ${result}`, `[Triglav] You ran this in auto mode, without the Client: ${text} Result: done. ${result}`);
   } catch (e) {
     // The start is committed: only the report failed, so the result stands and the failure is logged.
     console.error('auto start: the report failed after the start was committed', e);
@@ -435,7 +436,13 @@ async function finishAction(ctx: Ctx, act: Record<string, any>, ok: boolean, tex
   const def = actionsFor(await chatKindOf(ctx.pool, act.chat_id))[act.kind as string];
   // The after step has its own transaction: one that throws rolls back alone and leaves the action done, with the reason,
   // since what ran on this machine cannot be taken back.
-  const more = ok && def?.after ? await tx(ctx, (conn) => def.after!(conn, ctx, act.chat_id, def.schema.parse(JSON.parse(act.args)))).catch((e: Error) => `The step after it failed: ${e.message}`) : undefined;
+  let afterFailed = false;
+  const more = ok && def?.after
+    ? await tx(ctx, (conn) => def.after!(conn, ctx, act.chat_id, def.schema.parse(JSON.parse(act.args)))).catch((e: Error) => {
+        afterFailed = true;
+        return `The step after it failed: ${e.message}`;
+      })
+    : undefined;
   const result = await tx(ctx, async (conn) => {
     const full = more ? `${text} ${more}` : text;
     await exec(conn, `UPDATE chat_actions SET state = ?, result = ? WHERE id = ?`, [ok ? 'done' : 'failed', short(full, 2000), act.id]);
@@ -444,7 +451,12 @@ async function finishAction(ctx: Ctx, act: Record<string, any>, ok: boolean, tex
   });
   await publishAction(ctx, act.id);
   const how = auto ? 'You ran this in auto mode, without the Client' : 'The Client confirmed your request';
-  await notifyOperator(ctx, act.chat_id, `${ok ? 'Done' : 'Failed'}: ${result}`, `[Triglav] ${how}: ${act.summary} Result: ${ok ? 'done' : 'failed'}. ${result}`);
+  const visible = `${ok ? 'Done' : 'Failed'}: ${result}`;
+  const toAgent = `[Triglav] ${how}: ${act.summary} Result: ${ok ? 'done' : 'failed'}. ${result}`;
+  // An Architect hears of a request that ran with its next message, without a turn of its own (holdNotice): what it asked
+  // for happened. A failure wakes it now, as it does the Operator for every result.
+  if (ok && !afterFailed && (await chatKindOf(ctx.pool, act.chat_id)) === 'architect') await holdNotice(ctx, act.chat_id, visible, toAgent);
+  else await notifyOperator(ctx, act.chat_id, visible, toAgent);
 }
 
 /** The host runner reports what it did for an action that runs on this machine. */

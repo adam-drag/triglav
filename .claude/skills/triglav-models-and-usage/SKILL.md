@@ -5,7 +5,7 @@ description: How Triglav picks a runtime, model and effort per role, detects the
 
 # Models, runtimes and usage
 
-Verified against the code on 2026-11-17 (the architect role); before that on 2026-11-12 (facts moved from AGENTS.md, STAFF_CLAUDE_SETTINGS module); before that on 2026-10-15. If you find this out of date, fix it in the same PR.
+Verified against the code on 2026-12-15 (the Architect's token cost levers); before that on 2026-11-17 (the architect role); before that on 2026-11-12 (facts moved from AGENTS.md, STAFF_CLAUDE_SETTINGS module); before that on 2026-10-15. If you find this out of date, fix it in the same PR.
 
 ## Role models
 
@@ -41,6 +41,7 @@ Every return of a wait is a model turn that re-reads the whole context (300k to 
 - `STAFF_WAKE_TYPES` (`src/events.ts`): Staff wakes only for events it must act on.
 - Waits: Staff 3000 s (one-hour prompt cache, MCP timeout 3500000 ms honoured by Claude Code, Codex `tool_timeout_sec` 330), Seniors 240 s (five-minute cache). `POLICY.waitDefaultSec`, `staffWaitSec`, `waitMaxSec` in `src/context.ts`.
 - Staff compaction: `STAFF_CLAUDE_SETTINGS = {"autoCompactWindow":300000}` (effective window 280000; the default for Opus is 980000, so Staff never compacted). One definition, `src/staff-settings.ts`, imported by `src/telemetry.ts`, `scripts/runner.ts` and `web/src/App.tsx`.
+- Architect (measured on ideal-run-rate-2, 2026-12-03 to 12-15: 843 calls, median context 211k, compacting at about 365k on the default window; reads about 51% of the cost, cold one-hour cache rewrites after a gap of more than an hour about 26%): idle compaction before the cache expires, `unchanged` answers to repeated reads, trimmed replies, and confirmed results held for the next message. See `triglav-initiatives`, Token cost. Its compaction window is the default (no `autoCompactWindow`).
 - Researchers run on demand with a notebook (see `triglav-research`).
 - Staff writes its prompt cache at the one-hour TTL; subagents at five minutes.
 - Measure before and after a change that affects turns or context size.
