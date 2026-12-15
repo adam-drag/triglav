@@ -2683,22 +2683,37 @@ function CheckIcon() {
   );
 }
 
+/** A cross mark for the changes requested badge. */
+function CrossIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M3.5 4.6 4.6 3.5 8 6.9l3.4-3.4 1.1 1.1L9.1 8l3.4 3.4-1.1 1.1L8 9.1l-3.4 3.4-1.1-1.1L6.9 8z" fill="currentColor" />
+    </svg>
+  );
+}
+
+/**
+ * Approvals and changes requested, both shown when people have given them (a PR can have one of each). Only people count:
+ * the server leaves bots out of both lists (src/pr-queue-facts.ts reviewOf).
+ */
 function ReviewBadge({ review }: { review: NonNullable<PrQueueRow['review']> }) {
-  if (review.state === 'approved')
-    return (
-      <div className="pq-review">
-        <span className="pq-badge pq-badge-approved" data-testid="pr-queue-approved"><CheckIcon /> Approved</span>
-        <div className="muted pq-sub">by {review.approvers.join(', ')}</div>
-      </div>
-    );
-  if (review.state === 'changes_requested')
-    return (
-      <div className="pq-review">
-        <span className="pq-badge pq-badge-changes">Changes requested</span>
-        <div className="muted pq-sub">by {review.changers.join(', ')}</div>
-      </div>
-    );
-  return <span className="pq-badge pq-badge-none">No approval</span>;
+  if (review.approvers.length === 0 && review.changers.length === 0) return <span className="pq-badge pq-badge-none">No approval</span>;
+  return (
+    <div className="pq-review">
+      {review.approvers.length > 0 && (
+        <div>
+          <span className="pq-badge pq-badge-approved" data-testid="pr-queue-approved"><CheckIcon /> Approved</span>
+          <div className="muted pq-sub">by {review.approvers.join(', ')}</div>
+        </div>
+      )}
+      {review.changers.length > 0 && (
+        <div>
+          <span className="pq-badge pq-badge-changes" data-testid="pr-queue-changes"><CrossIcon /> Changes requested</span>
+          <div className="muted pq-sub">by {review.changers.join(', ')}</div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 function PrQueueCard({ k, version }: { k: string; version: number }) {
