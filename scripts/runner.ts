@@ -27,7 +27,7 @@ import { personaFolder, type ResearchTree, prepareTrees, studyBlock, sweepTrees 
 import { claudeStaffArgs, documentStaffSettings, reportsFolderNote } from '../src/claude-args.ts';
 import { codexRoleArgs } from '../src/codex-args.ts';
 import { callTimeoutMs, deployCompareArgs, deployRunListArgs, deployRunViewArgs, parseRunList, prBodyArgs, prViewArgs, readCompare, readRunView } from '../src/gate-check.ts';
-import { prQueueArgs } from '../src/pr-queue-facts.ts';
+import { prQueueArgs, threadsArgs } from '../src/pr-queue-facts.ts';
 import { STAFF_CLAUDE_SETTINGS } from '../src/staff-settings.ts';
 import { detectRuntimes } from './runtimes.ts';
 import { checkLaunchId, type DocumentLaunch, documentMcpConfig, MODEL as SAFE_MODEL, REQUEST_ID, runCodexStaffStart, runStaffStart, staffStartEnv } from './staff-start.ts';
@@ -264,11 +264,9 @@ async function prRead(l: Launch): Promise<string> {
   return `read PR ${l.pr_number} of ${l.repo_slug}: ${out.code === 0 ? 'answered' : `gh exited with ${out.code}`}`;
 }
 
-/** One PR of an initiative's queue (src/pr-queue.ts): the argv is prQueueArgs, the output is posted to pr-queue-output. */
-async function prQueue(l: Launch): Promise<string> {
-  if (typeof l.pr_number !== 'number' || typeof l.repo_slug !== 'string') throw new Error('PR queue read without a pull request');
-  const args = prQueueArgs(l.pr_number, l.repo_slug);
-  const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+/** One gh call with no shell: the argv is built by the caller, and what it printed comes back capped. */
+function ghOnce(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve) => {
     execFile(GH_BIN, args, { env: staffStartEnv(process.env), timeout: 60_000, maxBuffer: 2 * 1024 * 1024, cwd: HOME }, (err, stdout, stderr) => {
       resolve({
         code: err ? (typeof err.code === 'number' ? err.code : null) : 0,
@@ -277,8 +275,18 @@ async function prQueue(l: Launch): Promise<string> {
       });
     });
   });
+}
+
+/**
+ * One PR of an initiative's queue (src/pr-queue.ts): the fixed `gh pr view` of prQueueArgs, then, when that answered, the fixed
+ * `gh api graphql` of threadsArgs (src/pr-queue-facts.ts) for the unresolved review threads. Both outputs are posted to pr-queue-output.
+ */
+async function prQueue(l: Launch): Promise<string> {
+  if (typeof l.pr_number !== 'number' || typeof l.repo_slug !== 'string') throw new Error('PR queue read without a pull request');
+  const out = await ghOnce(prQueueArgs(l.pr_number, l.repo_slug));
+  const threads = out.code === 0 ? await ghOnce(threadsArgs(l.pr_number, l.repo_slug)) : undefined;
   const send = (n: number): Promise<unknown> =>
-    call(`/api/runner/${l.id}/pr-queue-output`, out).catch(async (e) => {
+    call(`/api/runner/${l.id}/pr-queue-output`, { ...out, threads }).catch(async (e) => {
       console.error(new Date().toISOString(), 'report PR queue output:', (e as Error).message);
       if (n > 0) {
         await new Promise((r) => setTimeout(r, 5000));

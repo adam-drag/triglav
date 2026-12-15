@@ -444,7 +444,9 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // 6 MB: the route has a larger limit than the global 1,000,000 bytes (as quote-output does).
   // One open PR of an initiative's queue, read with prQueueArgs (src/pr-queue.ts): the same limits as pr-output.
   app.post('/api/runner/:id/pr-queue-output', { bodyLimit: 8_000_000 }, async (req) => {
-    const body = z.object({ code: z.number().int().nullable(), stdout: z.string().max(1_000_000), stderr: z.string().max(8000) }).parse(req.body);
+    const out = z.object({ code: z.number().int().nullable(), stdout: z.string().max(1_000_000), stderr: z.string().max(8000) });
+    // The review threads come from a second read; a runner that sends none leaves the count as it was.
+    const body = out.extend({ threads: out.optional() }).parse(req.body);
     return recordPrQueueOutput(ctx, (req.params as { id: string }).id, body);
   });
   app.post('/api/runner/:id/pr-output', { bodyLimit: 8_000_000 }, async (req) => {

@@ -20,6 +20,8 @@ import {
   queueChanges,
   reviewOf,
   type ReviewState,
+  openHumanThreads,
+  type OpenComments,
   syncAllowed,
   SYNC_MIN_GAP_MS,
   type CiState,
@@ -43,6 +45,8 @@ export type PrQueueRow = {
   state: 'reading' | 'OPEN' | 'refused';
   draft: boolean | null;
   review: { state: ReviewState; approvers: string[]; changers: string[] } | null;
+  /** Unresolved review threads opened by people, per person; null until a read that asked for them. */
+  open_comments: OpenComments | null;
   head_sha: string | null;
   ci: CiState | null;
   ci_failed: string[];
@@ -135,7 +139,11 @@ export async function prQueueLaunch(conn: Conn, ctx: Ctx, l: { id: string; run_i
 }
 
 /** The runner's `gh pr view` finished: the facts are stored. A launch that already finished is ignored. */
-export async function recordPrQueueOutput(ctx: Ctx, launchId: string, body: { code: number | null; stdout: string; stderr: string }) {
+export async function recordPrQueueOutput(
+  ctx: Ctx,
+  launchId: string,
+  body: { code: number | null; stdout: string; stderr: string; threads?: { code: number | null; stdout: string; stderr: string } },
+) {
   return tx(ctx, async (conn) => {
     const l = await queryOne(conn, `SELECT run_id, finished_at FROM launches WHERE id = ? AND kind = 'pr_queue'`, [launchId]);
     if (!l || l.finished_at) return { ok: true, recorded: false };
@@ -147,11 +155,13 @@ export async function recordPrQueueOutput(ctx: Ctx, launchId: string, body: { co
     const { ci, failed } = ciOf(out.statusCheckRollup);
     const paths = out.files.map((f) => f.path);
     const review = reviewOf(out.reviews, out.headRefOid);
+    // The thread read answers only when the PR read did: a read that failed its threads keeps the count as it was (null for a new row).
+    const openComments = body.threads && body.threads.code === 0 ? openHumanThreads(body.threads.stdout) : null;
     await exec(
       conn,
-      `UPDATE initiative_pr_facts SET read_at = ?, state = ?, draft = ?, review_decision = ?, approvers = ?, changers = ?, head_sha = ?, merged_at = ?, title = ?,
+      `UPDATE initiative_pr_facts SET read_at = ?, state = ?, draft = ?, review_decision = ?, approvers = ?, changers = ?, open_comments = ?, head_sha = ?, merged_at = ?, title = ?,
          ci = ?, ci_failed = ?, files_json = ?, error = NULL WHERE id = ?`,
-      [now, out.state, out.isDraft ? 1 : 0, review.state, review.approvers.join(', ').slice(0, 300), review.changers.join(', ').slice(0, 300), out.headRefOid, out.mergedAt, out.title.slice(0, 300), ci, failed.join(', ').slice(0, 2000), JSON.stringify(paths), rowId],
+      [now, out.state, out.isDraft ? 1 : 0, review.state, review.approvers.join(', ').slice(0, 300), review.changers.join(', ').slice(0, 300), openComments ? JSON.stringify(openComments) : null, out.headRefOid, out.mergedAt, out.title.slice(0, 300), ci, failed.join(', ').slice(0, 2000), JSON.stringify(paths), rowId],
     );
     // What changed since the last read, for the Architect's next wake (src/pr-queue.ts flushPrQueueWakes). Other PRs are the open ones read.
     const row = await queryOne(conn, 'SELECT initiative_id, pr_url, prev_state, prev_head_sha, prev_ci, prev_files_json FROM initiative_pr_facts WHERE id = ?', [rowId]);
@@ -209,6 +219,7 @@ export async function prQueueOf(ctx: Ctx, key: string) {
       card_key: cardOf?.card_key ?? null,
       state: !f.read_at ? 'reading' : f.error ? 'refused' : 'OPEN',
       draft: f.draft === null || f.draft === undefined ? null : Boolean(f.draft),
+      open_comments: f.open_comments ? (JSON.parse(String(f.open_comments)) as OpenComments) : null,
       review: f.review_decision ? { state: String(f.review_decision) as ReviewState, approvers: namesOf(f.approvers), changers: namesOf(f.changers) } : null,
       head_sha: f.head_sha ? String(f.head_sha).slice(0, 7) : null,
       ci: (f.ci as CiState | null) ?? null,

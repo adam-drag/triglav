@@ -255,3 +255,73 @@ export function reviewOf(reviews: z.infer<typeof ReviewSchema>[], head: string):
   const state: ReviewState = changers.length > 0 ? 'changes_requested' : approvers.length > 0 ? 'approved' : 'none';
   return { state, approvers, changers };
 }
+
+// ---------------------------------------------------------------- open review comments (people only)
+
+/**
+ * Review threads and whether each is resolved. Only GraphQL has the resolved state, so this is the one read of its kind: one
+ * fixed query, read-only, for one PR. The first comment of a thread names who opened it.
+ */
+export const THREADS_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { reviewThreads(first: 100) { totalCount nodes { isResolved comments(first: 1) { nodes { author { login } } } } } } } }';
+
+/** The argv of the thread read: `gh api graphql` with the fixed query and the owner, name and number as variables. */
+export function threadsArgs(pr: number, slug: string): string[] {
+  if (!Number.isInteger(pr) || pr < 1 || pr > 999_999_999) throw new Error('The PR number is not a positive integer.');
+  if (!REPO_NAME.test(slug)) throw new Error('The repository is not an owner/name slug.');
+  const [owner, name] = slug.split('/');
+  return ['api', 'graphql', '-f', `query=${THREADS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${pr}`];
+}
+
+const ThreadsSchema = z.object({
+  data: z.object({
+    repository: z
+      .object({
+        pullRequest: z
+          .object({
+            reviewThreads: z.object({
+              totalCount: z.number().int().min(0),
+              nodes: z
+                .array(
+                  z.object({
+                    isResolved: z.boolean(),
+                    comments: z.object({ nodes: z.array(z.object({ author: z.object({ login: z.string().max(100) }).nullable() }).passthrough()).max(1) }),
+                  }),
+                )
+                .max(100),
+            }),
+          })
+          .nullable(),
+      })
+      .nullable(),
+  }),
+});
+
+export type OpenComments = { by: { login: string; count: number }[]; truncated: boolean };
+
+/**
+ * The unresolved review threads a person opened, counted per person (most first). A bot's thread, a thread without an author and
+ * a resolved thread are left out. `truncated` says the PR has more threads than the read kept. Null when the output is not that shape.
+ */
+export function openHumanThreads(stdout: string): OpenComments | null {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const parsed = ThreadsSchema.safeParse(raw);
+  if (!parsed.success || !parsed.data.data.repository?.pullRequest) return null;
+  const threads = parsed.data.data.repository.pullRequest.reviewThreads;
+  const counts = new Map<string, number>();
+  for (const t of threads.nodes) {
+    if (t.isResolved) continue;
+    const login = t.comments.nodes[0]?.author?.login;
+    if (!login || isBotLogin(login)) continue;
+    counts.set(login, (counts.get(login) ?? 0) + 1);
+  }
+  return {
+    by: [...counts].map(([login, count]) => ({ login, count })).sort((a, b) => b.count - a.count || a.login.localeCompare(b.login)),
+    truncated: threads.totalCount > threads.nodes.length,
+  };
+}
