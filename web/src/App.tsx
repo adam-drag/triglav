@@ -2625,6 +2625,7 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
   return (
     <div className="dash" data-testid="room-overview">
       <Tiles tiles={tiles} />
+      <PrQueueCard k={k} version={version} />
       <section className="dash-card">
         <div className="section-head">
           <h2>Open jobs</h2>
@@ -2644,6 +2645,96 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
         <FeedList items={d.activity as Json[]} />
       </section>
     </div>
+  );
+}
+
+/** The PR queue card (src/pr-queue.ts): the open PRs of this initiative's jobs, with their facts. Facts only; no merge position yet. */
+type PrQueueRow = {
+  number: number;
+  title: string;
+  jira: string | null;
+  url: string;
+  job_id: string;
+  card_key: string | null;
+  state: 'reading' | 'OPEN' | 'refused';
+  draft: boolean | null;
+  review_decision: string | null;
+  head_sha: string | null;
+  ci: 'pass' | 'fail' | 'pending' | 'missing' | null;
+  ci_failed: string[];
+  area: string | null;
+  migrations: string[];
+  overlap: { pr: number; paths: string[] }[];
+  blockers: { kind: string; responsible: string }[];
+  read_at: string | null;
+  error: string | null;
+};
+type PrQueue = { key: string; rows: PrQueueRow[]; last_sync_at: string | null; sync_available_at: string | null };
+
+const CI_TEXT: Record<string, string> = { pass: 'pass', fail: 'fail', pending: 'pending', missing: 'no checks' };
+
+function PrQueueCard({ k, version }: { k: string; version: number }) {
+  const { data, error, reload } = useData<PrQueue>(`/api/initiatives/${k}/pr-queue`, version);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const waiting = data?.rows.some((r) => r.state === 'reading') ?? false;
+  // A sync answers later, when the runner has read each PR: reload until nothing is reading.
+  useEffect(() => {
+    if (!waiting) return;
+    const t = window.setTimeout(reload, 4000);
+    return () => window.clearTimeout(t);
+  }, [waiting, reload]);
+  const syncBlocked = !!data?.sync_available_at && Date.parse(data.sync_available_at) > Date.now();
+  const sync = async () => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await post(`/api/initiatives/${k}/pr-queue/sync`, {});
+      reload();
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const rows = data?.rows ?? [];
+  return (
+    <section className="dash-card pq-card" data-testid="pr-queue">
+      <div className="section-head pq-head-line">
+        <h2>PR queue</h2>
+        <span className="muted">{data ? `${rows.length} open ${rows.length === 1 ? 'PR' : 'PRs'}` : ''}</span>
+        <span className="muted pq-synced">{data?.last_sync_at ? `Synced ${fmt(data.last_sync_at)}` : 'Not synced yet'}</span>
+        <button className="small" disabled={busy || syncBlocked || !data} onClick={() => void sync()}>
+          {busy ? 'Syncing...' : 'Sync now'}
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {note && <p className="error">{note}</p>}
+      {!data && !error && <p className="muted">Loading...</p>}
+      {data && rows.length === 0 && <p className="muted">No open pull request on this project's jobs. Sync to read them again.</p>}
+      {rows.length > 0 && (
+        <>
+          <div className="pq-row pq-head" role="row">
+            <div>PR</div><div>CI</div><div>Ready</div><div>Area</div><div>Waits for</div><div>Overlap</div>
+          </div>
+          {rows.map((r) => (
+            <div className="pq-row" role="row" key={`${r.number}-${r.job_id}`} data-testid="pr-queue-row">
+              <div className="pq-pr">
+                <a href={r.url} target="_blank" rel="noreferrer">#{r.number}</a> {r.title}
+                <div className="muted pq-sub">{r.jira ? `${r.jira} · ` : ''}{r.card_key ?? 'no card'}{r.head_sha ? ` · head ${r.head_sha}` : ''}</div>
+                {r.error && <div className="error pq-sub">{r.error}</div>}
+              </div>
+              <div>{r.state === 'reading' ? <span className="muted">reading</span> : r.ci ? <span className={`pq-ci pq-ci-${r.ci}`}>{CI_TEXT[r.ci]}</span> : '-'}{r.ci_failed.length > 0 && <div className="muted pq-sub">{r.ci_failed.join(', ')}</div>}</div>
+              <div>{r.draft === null ? '-' : r.draft ? 'draft' : 'ready'}{r.review_decision && <div className="muted pq-sub">{r.review_decision.replaceAll('_', ' ').toLowerCase()}</div>}</div>
+              <div>{r.area ?? '-'}{r.migrations.length > 0 && <div className="muted pq-sub">migration {r.migrations.map((m) => m.split('/').pop()).join(', ')}</div>}</div>
+              <div>{r.blockers.length === 0 ? <span className="muted">nothing</span> : r.blockers.map((b, i) => <div key={i}>{b.kind.replaceAll('_', ' ')}, waits for {b.responsible}</div>)}</div>
+              <div>{r.overlap.length === 0 ? <span className="muted">none</span> : r.overlap.map((o) => <div className="pq-overlap" key={o.pr}>#{o.pr} also changes {o.paths.join(', ')}</div>)}</div>
+            </div>
+          ))}
+        </>
+      )}
+      <p className="muted pq-sub">Facts from GitHub and the job records, read when you sync. Not checked again on its own yet.</p>
+    </section>
   );
 }
 

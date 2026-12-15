@@ -42,6 +42,7 @@ import { answerOpenBlock, cardJobs, dismissCardChange, markGate, previewStart, r
 import { recordPrOutput } from './architect-wake.ts';
 import { feed } from './feed.ts';
 import { initiativeOverview } from './initiative-overview.ts';
+import { prQueueOf, recordPrQueueOutput, requestPrQueueSync } from './pr-queue.ts';
 import { initiativeInbox } from './initiative-inbox.ts';
 import { initiativeSummaries } from './initiative-summary.ts';
 import { cancelInitiative, cancelPreview, MAX_CANCEL_REASON, MAX_LISTED, restoreInitiative } from './initiative-cancel.ts';
@@ -352,6 +353,9 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.get('/api/feed', async () => feed(ctx));
   // The room's Overview tab: this initiative's jobs, agents and activity only. Client session route (never in OPEN_API_ROUTES).
   app.get('/api/initiatives/:key/overview', async (req) => initiativeOverview(ctx, keyParam(req)));
+  // The PR queue card (src/pr-queue.ts): its rows, and a sync that asks the runner for each open PR (at most once a minute).
+  app.get('/api/initiatives/:key/pr-queue', async (req) => prQueueOf(ctx, keyParam(req)));
+  app.post('/api/initiatives/:key/pr-queue/sync', async (req) => requestPrQueueSync(ctx, keyParam(req)));
   app.get('/api/map', async () => mapExtras(ctx, opts.transcriptDirs ?? {}));
   app.get('/api/queue', async () => clientQueue(ctx));
   app.get('/api/inbox', async (req) => clientInbox(ctx, (req.query as { read?: string }).read === '1'));
@@ -438,6 +442,11 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   // The merged PR's body, read by the runner with the fixed gh argv of prBodyArgs (src/architect-wake.ts).
   // The runner keeps up to 1,000,000 characters of gh's answer. JSON writes a control character as six bytes, so the body can reach
   // 6 MB: the route has a larger limit than the global 1,000,000 bytes (as quote-output does).
+  // One open PR of an initiative's queue, read with prQueueArgs (src/pr-queue.ts): the same limits as pr-output.
+  app.post('/api/runner/:id/pr-queue-output', { bodyLimit: 8_000_000 }, async (req) => {
+    const body = z.object({ code: z.number().int().nullable(), stdout: z.string().max(1_000_000), stderr: z.string().max(8000) }).parse(req.body);
+    return recordPrQueueOutput(ctx, (req.params as { id: string }).id, body);
+  });
   app.post('/api/runner/:id/pr-output', { bodyLimit: 8_000_000 }, async (req) => {
     const body = z.object({ code: z.number().int().nullable(), stdout: z.string().max(1_000_000), stderr: z.string().max(8000) }).parse(req.body);
     return recordPrOutput(ctx, (req.params as { id: string }).id, body);

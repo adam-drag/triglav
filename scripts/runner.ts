@@ -27,6 +27,7 @@ import { personaFolder, type ResearchTree, prepareTrees, studyBlock, sweepTrees 
 import { claudeStaffArgs, documentStaffSettings, reportsFolderNote } from '../src/claude-args.ts';
 import { codexRoleArgs } from '../src/codex-args.ts';
 import { callTimeoutMs, deployCompareArgs, deployRunListArgs, deployRunViewArgs, parseRunList, prBodyArgs, prViewArgs, readCompare, readRunView } from '../src/gate-check.ts';
+import { prQueueArgs } from '../src/pr-queue-facts.ts';
 import { STAFF_CLAUDE_SETTINGS } from '../src/staff-settings.ts';
 import { detectRuntimes } from './runtimes.ts';
 import { checkLaunchId, type DocumentLaunch, documentMcpConfig, MODEL as SAFE_MODEL, REQUEST_ID, runCodexStaffStart, runStaffStart, staffStartEnv } from './staff-start.ts';
@@ -113,6 +114,8 @@ function resume(l: Launch): Promise<string> {
   if (l.kind === 'gate_check') return l.check === 'deployed' ? deployedCheck(l) : gateCheck(l);
   // The body of a merged PR for the Architect (src/architect-wake.ts): a fixed `gh pr view`, no shell, its JSON posted back.
   if (l.kind === 'pr_read') return prRead(l);
+  // One open PR of an initiative's queue: the fixed `gh pr view` of prQueueArgs (src/pr-queue-facts.ts), its JSON posted back.
+  if (l.kind === 'pr_queue') return prQueue(l);
   // A cited line of an Architect answer: `git show <sha>:<path>` in the repository, no shell (src/architect-answers.ts).
   if (l.kind === 'quote_check') return quoteCheck(l);
   if (l.kind !== 'resume' && l.kind !== 'research_run') return Promise.reject(new Error(`unknown launch kind ${JSON.stringify(l.kind).slice(0, 40)}`));
@@ -259,6 +262,31 @@ async function prRead(l: Launch): Promise<string> {
     });
   await send(3);
   return `read PR ${l.pr_number} of ${l.repo_slug}: ${out.code === 0 ? 'answered' : `gh exited with ${out.code}`}`;
+}
+
+/** One PR of an initiative's queue (src/pr-queue.ts): the argv is prQueueArgs, the output is posted to pr-queue-output. */
+async function prQueue(l: Launch): Promise<string> {
+  if (typeof l.pr_number !== 'number' || typeof l.repo_slug !== 'string') throw new Error('PR queue read without a pull request');
+  const args = prQueueArgs(l.pr_number, l.repo_slug);
+  const out = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    execFile(GH_BIN, args, { env: staffStartEnv(process.env), timeout: 60_000, maxBuffer: 2 * 1024 * 1024, cwd: HOME }, (err, stdout, stderr) => {
+      resolve({
+        code: err ? (typeof err.code === 'number' ? err.code : null) : 0,
+        stdout: String(stdout).slice(0, 1_000_000),
+        stderr: (String(stderr) || (err?.message ?? '')).slice(0, 8000),
+      });
+    });
+  });
+  const send = (n: number): Promise<unknown> =>
+    call(`/api/runner/${l.id}/pr-queue-output`, out).catch(async (e) => {
+      console.error(new Date().toISOString(), 'report PR queue output:', (e as Error).message);
+      if (n > 0) {
+        await new Promise((r) => setTimeout(r, 5000));
+        await send(n - 1);
+      }
+    });
+  await send(3);
+  return `read PR ${l.pr_number} of ${l.repo_slug} for the queue: ${out.code === 0 ? 'answered' : `gh exited with ${out.code}`}`;
 }
 
 /** A full commit id, and a repository-relative path with no empty, "." or ".." segment: the same rules as the server. */
