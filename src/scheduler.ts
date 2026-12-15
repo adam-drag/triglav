@@ -10,6 +10,7 @@ import { failUnregisteredStarts } from './job-requests.ts';
 import { queueGateChecks } from './initiative-jobs.ts';
 import { expireStaleCards } from './operator-actions.ts';
 import { digestArchitects, flushArchitectWakes } from './architect-wake.ts';
+import { flushPrQueueWakes } from './pr-queue.ts';
 import { watchFigma } from './initiative-figma.ts';
 import { postHeldDecisions } from './architect-answers.ts';
 import { lockJob, refreshFromLinear } from './jobs.ts';
@@ -36,6 +37,8 @@ export async function tick(ctx: Ctx): Promise<void> {
   await postHeldDecisions(ctx);
   // The daily digest before the flush, so a digest that is due goes out in the same tick.
   await digestArchitects(ctx);
+  // The PR queue's changes go into the Architect's batch once each two-minute window is over (src/pr-queue.ts).
+  await flushPrQueueWakes(ctx);
   await flushArchitectWakes(ctx);
 }
 
