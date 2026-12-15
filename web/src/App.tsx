@@ -2658,7 +2658,7 @@ type PrQueueRow = {
   card_key: string | null;
   state: 'reading' | 'OPEN' | 'refused';
   draft: boolean | null;
-  review_decision: string | null;
+  review: { state: 'approved' | 'changes_requested' | 'none'; approvers: string[]; changers: string[] } | null;
   head_sha: string | null;
   ci: 'pass' | 'fail' | 'pending' | 'missing' | null;
   ci_failed: string[];
@@ -2673,6 +2673,33 @@ type PrQueueRow = {
 type PrQueue = { key: string; rows: PrQueueRow[]; last_sync_at: string | null; sync_available_at: string | null };
 
 const CI_TEXT: Record<string, string> = { pass: 'pass', fail: 'fail', pending: 'pending', missing: 'no checks' };
+
+/** A check mark for the approved badge. Only real people's reviews count (src/pr-queue-facts.ts reviewOf). */
+function CheckIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <path d="M6.2 11.6 2.6 8l1.1-1.1 2.5 2.5 6-6 1.1 1.1z" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ReviewBadge({ review }: { review: NonNullable<PrQueueRow['review']> }) {
+  if (review.state === 'approved')
+    return (
+      <div className="pq-review">
+        <span className="pq-badge pq-badge-approved" data-testid="pr-queue-approved"><CheckIcon /> Approved</span>
+        <div className="muted pq-sub">by {review.approvers.join(', ')}</div>
+      </div>
+    );
+  if (review.state === 'changes_requested')
+    return (
+      <div className="pq-review">
+        <span className="pq-badge pq-badge-changes">Changes requested</span>
+        <div className="muted pq-sub">by {review.changers.join(', ')}</div>
+      </div>
+    );
+  return <span className="pq-badge pq-badge-none">No approval</span>;
+}
 
 function PrQueueCard({ k, version }: { k: string; version: number }) {
   const { data, error, reload } = useData<PrQueue>(`/api/initiatives/${k}/pr-queue`, version);
@@ -2746,7 +2773,10 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
                 {r.error && <div className="error pq-sub">{r.error}</div>}
               </div>
               <div>{r.state === 'reading' ? <span className="muted">reading</span> : r.ci ? <span className={`pq-ci pq-ci-${r.ci}`}>{CI_TEXT[r.ci]}</span> : '-'}{r.ci_failed.length > 0 && <div className="muted pq-sub">{r.ci_failed.join(', ')}</div>}</div>
-              <div>{r.draft === null ? '-' : r.draft ? 'draft' : 'ready'}{r.review_decision && <div className="muted pq-sub">{r.review_decision.replaceAll('_', ' ').toLowerCase()}</div>}</div>
+              <div className="pq-ready">
+                {r.draft === null ? '-' : r.draft ? <span className="pq-badge pq-badge-draft">draft</span> : <span className="pq-badge pq-badge-ready">ready</span>}
+                {r.review && <ReviewBadge review={r.review} />}
+              </div>
               <div>{r.area ?? '-'}{r.migrations.length > 0 && <div className="muted pq-sub">migration {r.migrations.map((m) => m.split('/').pop()).join(', ')}</div>}</div>
               <div className={r.judgement?.stale ? 'pq-stale' : undefined}>
                 {r.judgement ? <span className={`pq-risk pq-risk-${r.judgement.risk}`}>{r.judgement.risk}</span> : <span className="muted">not judged</span>}

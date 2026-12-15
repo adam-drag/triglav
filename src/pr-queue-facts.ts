@@ -8,7 +8,7 @@ import { REPO_NAME } from './gate-check.ts';
  */
 
 /** The only fields the queue reads. Keep in step with PrQueueOutputSchema. */
-export const PR_QUEUE_FIELDS = 'state,isDraft,reviewDecision,headRefOid,mergedAt,title,files,statusCheckRollup';
+export const PR_QUEUE_FIELDS = 'state,isDraft,reviews,headRefOid,mergedAt,title,files,statusCheckRollup';
 
 /** The argv of a queue read: `gh pr view <number> -R <owner/repo> --json <fields>`. Throws for a value outside its shape. */
 export function prQueueArgs(pr: number, slug: string): string[] {
@@ -28,10 +28,19 @@ const Check = z
   })
   .passthrough();
 
+const ReviewSchema = z
+  .object({
+    author: z.object({ login: z.string().max(100) }).nullable().optional(),
+    state: z.string().max(30),
+    commit: z.object({ oid: z.string().max(64) }).nullable().optional(),
+    submittedAt: z.string().max(40).nullable().optional(),
+  })
+  .passthrough();
+
 export const PrQueueOutputSchema = z.object({
   state: z.enum(['OPEN', 'CLOSED', 'MERGED']),
   isDraft: z.boolean(),
-  reviewDecision: z.string().max(40).nullable(),
+  reviews: z.array(ReviewSchema).max(1000),
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/),
   mergedAt: z.string().max(40).nullable(),
   title: z.string().max(300),
@@ -210,4 +219,33 @@ export const WAKE_WINDOW_MS = 2 * 60_000;
 /** The initiatives whose oldest pending event is past the window. Each appears once, however many events it holds. */
 export function dueInitiatives(oldest: { initiative_id: string; at: Date }[], now: Date): string[] {
   return oldest.filter((o) => now.getTime() - o.at.getTime() >= WAKE_WINDOW_MS).map((o) => o.initiative_id);
+}
+
+// ---------------------------------------------------------------- approval (only people count)
+
+export type ReviewState = 'approved' | 'changes_requested' | 'none';
+
+/** A bot's login: GitHub's `[bot]` apps, and Copilot's reviewer under its plain name. Its reviews never approve or block. */
+export function isBotLogin(login: string): boolean {
+  return /\[bot\]$/i.test(login) || /^copilot(-|$)/i.test(login);
+}
+
+/**
+ * The approval of a PR, from its reviews. Only people count, never bots. Each person's latest approval or changes request
+ * counts (a comment does not change it; a dismissed review clears it). An approval counts only at the current head: a push
+ * after it needs a new approval. Any person whose latest review asks for changes makes the PR changes_requested.
+ */
+export function reviewOf(reviews: z.infer<typeof ReviewSchema>[], head: string): { state: ReviewState; approvers: string[]; changers: string[] } {
+  const ordered = [...reviews].sort((a, b) => String(a.submittedAt ?? '').localeCompare(String(b.submittedAt ?? '')));
+  const latest = new Map<string, { state: string; oid: string | null }>();
+  for (const r of ordered) {
+    const login = r.author?.login;
+    if (!login || isBotLogin(login)) continue;
+    if (r.state === 'DISMISSED') latest.delete(login);
+    else if (r.state === 'APPROVED' || r.state === 'CHANGES_REQUESTED') latest.set(login, { state: r.state, oid: r.commit?.oid ?? null });
+  }
+  const changers = [...latest].filter(([, v]) => v.state === 'CHANGES_REQUESTED').map(([login]) => login);
+  const approvers = [...latest].filter(([, v]) => v.state === 'APPROVED' && v.oid === head).map(([login]) => login);
+  const state: ReviewState = changers.length > 0 ? 'changes_requested' : approvers.length > 0 ? 'approved' : 'none';
+  return { state, approvers, changers };
 }
