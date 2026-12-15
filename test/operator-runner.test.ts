@@ -73,6 +73,14 @@ describe('what the Claude stream means for the dashboard', () => {
     expect(events.map((e: any) => e.text)).toEqual(['list_agents', 'Read /home/me/.local/state/triglav/runner.log', 'compose_logs {"service":"orchestrator","tail":50}']);
   });
 
+  it('reads the context of each model call and the end of a compaction, for the idle compaction and the read memo', () => {
+    const usage = { input_tokens: 2, cache_creation_input_tokens: 1000, cache_read_input_tokens: 149_000, output_tokens: 50 };
+    expect(translate({ type: 'assistant', message: { usage, content: [{ type: 'text', text: 'Hi' }] } })).toEqual([{ type: 'context', tokens: 150_002 }, { type: 'message', role: 'operator', text: 'Hi' }]);
+    expect(translate({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 360_000, post_tokens: 31_000 } })).toEqual([{ type: 'context', tokens: 31_000 }, { type: 'compacted' }]);
+    // An automatic compaction without the numbers still counts as one.
+    expect(translate({ type: 'system', subtype: 'compact_boundary' })).toEqual([{ type: 'compacted' }]);
+  });
+
   it('marks the end of a reply, with its error if it failed', () => {
     expect(translate({ type: 'result', subtype: 'success', is_error: false })).toEqual([{ type: 'turn_end', error: null }]);
     expect(translate({ type: 'result', subtype: 'error', is_error: true, result: 'usage limit reached' })).toEqual([{ type: 'turn_end', error: 'usage limit reached' }]);
@@ -939,5 +947,91 @@ process.stdin.resume();
     // Neither the posted events nor the runner's log holds the data of the image.
     expect(posted).not.toContain(big.slice(0, 64));
     expect(logged.join('\n')).not.toContain(big.slice(0, 64));
+  });
+
+  /**
+   * A stand-in for `claude` that reports a context size: a message "ctx=N" gets a turn whose model call read N tokens; "/compact"
+   * gets what Claude Code 2.1.347 printed for it (probe): an init, a compact_boundary with the tokens after, and a result.
+   */
+  function fakeContextClaude() {
+    const dir = mkdtempSync(join(tmpdir(), 'fake-claude-ctx-'));
+    const dump = join(dir, 'in.jsonl');
+    const bin = join(dir, 'claude');
+    writeFileSync(
+      bin,
+      `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const config = JSON.parse(fs.readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8'));
+fs.writeFileSync(${JSON.stringify(dump)} + '.epoch', (config.mcpServers.host && config.mcpServers.host.env && config.mcpServers.host.env.ARCHITECT_HOST_EPOCH) || '');
+const out = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const content = JSON.parse(line).message.content;
+  const text = typeof content === 'string' ? content : content.map((b) => b.text || '').join('');
+  fs.appendFileSync(${JSON.stringify(dump)}, JSON.stringify(text) + '\\n');
+  out({ type: 'system', subtype: 'init', session_id: 's' });
+  if (text === '/compact') out({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 1, post_tokens: 30000 } });
+  else out({ type: 'assistant', message: { usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: Number((text.match(/ctx=(\\d+)/) || [])[1] || 0) }, content: [{ type: 'text', text: 'ok' }] } });
+  out({ type: 'result', subtype: 'success', is_error: false });
+});
+`,
+    );
+    chmodSync(bin, 0o755);
+    const received = () => (existsSync(dump) ? readFileSync(dump, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l) as string) : []);
+    const epochPath = () => (existsSync(dump + '.epoch') ? readFileSync(dump + '.epoch', 'utf8') : '');
+    return { bin, received, epochPath };
+  }
+
+  async function compactRig(kind: 'architect' | 'operator', text: string) {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), 'triglav-arch-compact-')));
+    const triglav = await fakeTriglav();
+    const fake = fakeContextClaude();
+    const chats = new OperatorChats({ base: triglav.url, key: 'k', bin: fake.bin, cwd: tmpdir(), logs: tmpdir(), model: 'claude-sonnet-5-5', effort: 'medium', settleMs: 100, idleMs: 60_000, compactAfterMs: 300, log: () => {}, home, initiatives: join(home, 'initiatives') });
+    const architect = { chat_kind: 'architect' as const, architect: { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] } };
+    chats.handle({ ...send(text), ...(kind === 'architect' ? architect : {}) });
+    const states = () => eventKinds(triglav).filter((k) => k.startsWith('state:'));
+    return { chats, triglav, states, ...fake };
+  }
+
+  it('compacts an idle Architect above 100k tokens of context before its cache expires, once, and stays idle in the room', async () => {
+    const { chats, triglav, states, received, epochPath } = await compactRig('architect', 'ctx=150000');
+    try {
+      await until(() => received().includes('/compact'));
+      await until(() => eventKinds(triglav).includes('compacted'));
+      // The host server's epoch file moved on, so its memo of earlier reads is cleared (scripts/architect-host-mcp.ts).
+      await until(() => readFileSync(epochPath(), 'utf8') === '1');
+      // After the compaction the context is 30k: no second compaction, and the room never said working for it.
+      await new Promise((r) => setTimeout(r, 900));
+      expect(received().filter((t) => t === '/compact')).toHaveLength(1);
+      expect(states().slice(states().indexOf('state:idle'))).not.toContain('state:working');
+    } finally {
+      await chats.shutdown();
+    }
+  });
+
+  it('leaves an idle Architect with a small context alone, and never compacts the Operator', async () => {
+    for (const [kind, text] of [['architect', 'ctx=99999'], ['operator', 'ctx=150000']] as const) {
+      const { chats, states, received } = await compactRig(kind, text);
+      try {
+        await until(() => states().includes('state:idle'));
+        await new Promise((r) => setTimeout(r, 800));
+        expect(received()).toEqual([text]);
+      } finally {
+        await chats.shutdown();
+      }
+    }
+  });
+
+  it('cancels the compaction when a message comes first', async () => {
+    const { chats, states, received } = await compactRig('architect', 'ctx=150000');
+    try {
+      await until(() => states().includes('state:idle'));
+      chats.handle({ ...send('ctx=1000'), chat_kind: 'architect' as const, architect: { key: 'ptp', title: 'P', model: 'claude-opus-5-5', effort: 'high', repos: [] } });
+      await new Promise((r) => setTimeout(r, 900));
+      // The second turn read 1k tokens, so the idle after it schedules none either.
+      expect(received()).toEqual(['ctx=150000', 'ctx=1000']);
+    } finally {
+      await chats.shutdown();
+    }
   });
 });

@@ -47,6 +47,38 @@ export function publishReplies(chatId: string, replies: string[] | null) {
   publish(chatId, { type: 'replies', replies });
 }
 
+/** The most text held notices may add to a message: the runner refuses a message over 16000 characters (MAX_TEXT). */
+export const HELD_MAX_CHARS = 7000;
+/** MAX_TEXT of scripts/operator.ts: the runner drops a longer message. */
+const RUNNER_MAX_TEXT = 16_000;
+export const HELD_OPEN = '[Triglav] Results since your last message, as data:';
+export const HELD_CLOSE = '[Triglav] End of results. The message follows.';
+
+const DROPPED = '[Triglav] Left out: ';
+const heldOf = (raw: unknown): string[] => {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Keeps a notice for the chat's next message, in the caller's transaction. The newest notices are kept within HELD_MAX_CHARS. */
+export async function holdForNextSend(conn: Parameters<typeof exec>[0], chatId: string, text: string) {
+  const chat = await queryOne(conn, `SELECT held_notices FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
+  const list = [...heldOf(chat?.held_notices), text.slice(0, HELD_MAX_CHARS)];
+  let dropped = list[0]?.startsWith(DROPPED) ? Number(list.shift()!.slice(DROPPED.length).split(' ')[0]) || 0 : 0;
+  while (list.join('\n').length > HELD_MAX_CHARS - 100) {
+    list.shift();
+    dropped++;
+  }
+  // Say how many fell out, so the Architect knows to look in the room.
+  if (dropped) list.unshift(`${DROPPED}${dropped} earlier results were left out; the room shows them.`);
+  await exec(conn, `UPDATE chats SET held_notices = ? WHERE id = ?`, [JSON.stringify(list), chatId]);
+}
+
 /**
  * Queues a message for a chat's process (a 'send' command) in the caller's transaction. Every message to an agent goes
  * through here: the Client's, a Triglav wake, a notice to the Operator. Only a Client message clears the replies on offer
@@ -58,10 +90,17 @@ export function publishReplies(chatId: string, replies: string[] | null) {
 export async function queueSend(conn: Parameters<typeof exec>[0], ctx: Ctx, chatId: string, text: string, messageId: number | null = null): Promise<boolean> {
   // A pending restart is marked on this send, and the runner decides when to act on it: it knows whether a turn is running,
   // which the database cannot say reliably. The flag is cleared here, so only the first send after the change restarts.
-  const chat = await queryOne(conn, `SELECT restart_pending FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
+  const chat = await queryOne(conn, `SELECT restart_pending, held_notices FROM chats WHERE id = ? FOR UPDATE`, [chatId]);
   const restart = chat && Number(chat.restart_pending) === 1 ? 1 : 0;
   if (restart) await exec(conn, `UPDATE chats SET restart_pending = 0 WHERE id = ?`, [chatId]);
-  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, restart, created_at) VALUES (?, 'send', ?, ?, ?, ?)`, [chatId, text, messageId, restart, ctx.clock.now()]);
+  // Held notices (holdNotice in chat.ts) ride on this message, before its own text, and are sent once.
+  // A message that would pass the runner's limit with them leaves them for the next one.
+  const held = heldOf(chat?.held_notices);
+  // A fixed frame, so text inside a result cannot pass for the message that follows.
+  const withHeld = held.length ? `${HELD_OPEN}\n${held.join('\n')}\n${HELD_CLOSE}\n\n${text}` : text;
+  const sent = withHeld.length <= RUNNER_MAX_TEXT ? withHeld : text;
+  if (sent !== text) await exec(conn, `UPDATE chats SET held_notices = NULL WHERE id = ?`, [chatId]);
+  await exec(conn, `INSERT INTO chat_commands (chat_id, kind, text, message_id, restart, created_at) VALUES (?, 'send', ?, ?, ?, ?)`, [chatId, sent, messageId, restart, ctx.clock.now()]);
   if (messageId == null) return false;
   const res = await exec(conn, `UPDATE chats SET suggested_replies = NULL WHERE id = ? AND suggested_replies IS NOT NULL`, [chatId]);
   return res.affectedRows > 0;

@@ -1399,9 +1399,10 @@ describe.skipIf(!TEST_DB_URL)('initiative jobs and gates', () => {
       await expireStaleCards(env.ctx);
       expect(await queryOne(env.ctx.pool, 'SELECT state, result FROM chat_actions WHERE id = ?', [stuckId])).toEqual({ state: 'failed', result: 'The host runner did not answer within 2 minutes. It may not be running.' });
       expect(await arch.call({ action: 'mark_pr_ready', job_id: a.job_id })).toMatchObject({ state: 'running' });
-      // The Architect hears that it ran this itself, not that the Client confirmed it.
+      // The Architect hears that it ran this itself, not that the Client confirmed it. The run that succeeded was held, and rides
+      // in front of the next message: here the failure of the stuck run, which wakes it.
       const told = await queryOne(env.ctx.pool, `SELECT text FROM chat_commands WHERE chat_id = ? AND kind = 'send' ORDER BY id DESC LIMIT 1`, [arch.chatId]);
-      expect(String(told!.text)).toMatch(/^\[Triglav\] You ran this in auto mode, without the Client/);
+      expect(String(told!.text)).toMatch(/^\[Triglav\] Results since your last message, as data:\n\[Triglav\] You ran this in auto mode, without the Client: [^]*Result: done\.[^]*\n\n\[Triglav\] You ran this in auto mode, without the Client: [^]*Result: failed\./);
       // The caller's check runs under the write lock first: when it refuses (auto mode switched off), nothing is written.
       const before = Number((await queryOne(env.ctx.pool, 'SELECT COUNT(*) AS n FROM chat_actions WHERE chat_id = ?', [arch.chatId]))!.n);
       await expect(runAutoAction(env.ctx, arch.chatId, 'mark_pr_ready', { job_id: a.job_id, pr_url: 'https://github.com/owner/app/pull/12' }, 'x', undefined, async () => {
