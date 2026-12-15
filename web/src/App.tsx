@@ -2699,14 +2699,29 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
     }
   };
   const rows = data?.rows ?? [];
+  // Syncing lasts until the runner has read every PR, not just until the request returned.
+  const reading = rows.filter((r) => r.state === 'reading').length;
+  const syncing = busy || reading > 0;
   return (
     <section className="dash-card pq-card" data-testid="pr-queue">
       <div className="section-head pq-head-line">
         <h2>PR queue</h2>
         <span className="muted">{data ? `${rows.length} open ${rows.length === 1 ? 'PR' : 'PRs'}` : ''}</span>
         <span className="muted pq-synced">{data?.last_sync_at ? `Synced ${fmt(data.last_sync_at)}` : 'Not synced yet'}</span>
-        <button className="small" disabled={busy || syncBlocked || !data} onClick={() => void sync()}>
-          {busy ? 'Syncing...' : 'Sync now'}
+        <button
+          className="small"
+          disabled={syncing || syncBlocked || !data}
+          title={syncBlocked && !syncing && data?.sync_available_at ? `Sync again at ${fmt(data.sync_available_at)}` : undefined}
+          onClick={() => void sync()}
+          data-testid="pr-queue-sync"
+        >
+          {syncing ? (
+            <>
+              <span className="spinner" aria-hidden="true" /> Syncing{reading > 0 ? ` (${reading} left)` : ''}
+            </>
+          ) : (
+            'Sync now'
+          )}
         </button>
       </div>
       {error && <p className="error">{error}</p>}
