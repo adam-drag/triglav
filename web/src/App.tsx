@@ -2659,6 +2659,7 @@ type PrQueueRow = {
   state: 'reading' | 'OPEN' | 'refused';
   draft: boolean | null;
   review: { state: 'approved' | 'changes_requested' | 'none'; approvers: string[]; changers: string[] } | null;
+  open_comments: { by: { login: string; count: number }[]; truncated: boolean } | null;
   head_sha: string | null;
   ci: 'pass' | 'fail' | 'pending' | 'missing' | null;
   ci_failed: string[];
@@ -2791,6 +2792,16 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
               <div className="pq-ready">
                 {r.draft === null ? '-' : r.draft ? <span className="pq-badge pq-badge-draft">draft</span> : <span className="pq-badge pq-badge-ready">ready</span>}
                 {r.review && <ReviewBadge review={r.review} />}
+                {r.open_comments && r.open_comments.by.length > 0 && (
+                  <div className="pq-comments" data-testid="pr-queue-comments">
+                    {r.open_comments.by.map((c) => (
+                      <div key={c.login}>
+                        {c.count} open {c.count === 1 ? 'comment' : 'comments'} from {c.login}
+                      </div>
+                    ))}
+                    {r.open_comments.truncated && <div className="muted pq-sub">More than 100 threads; the first 100 are counted.</div>}
+                  </div>
+                )}
               </div>
               <div>{r.area ?? '-'}{r.migrations.length > 0 && <div className="muted pq-sub">migration {r.migrations.map((m) => m.split('/').pop()).join(', ')}</div>}</div>
               <div className={r.judgement?.stale ? 'pq-stale' : undefined}>

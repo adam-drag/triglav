@@ -886,6 +886,7 @@ tr.clickable { cursor: pointer; }
 .pq-stale { color: var(--muted); opacity: 0.6; }
 .pq-ready { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .pq-review { display: flex; flex-direction: column; gap: 2px; }
+.pq-comments { font-size: 12px; color: var(--warn); font-weight: 600; }
 .pq-badge { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 650; white-space: nowrap; }
 .pq-badge-ready { color: var(--good); border: 1px solid var(--good); }
 .pq-badge-draft { color: var(--muted); border: 1px dashed var(--muted); font-weight: 500; }

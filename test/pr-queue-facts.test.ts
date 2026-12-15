@@ -13,8 +13,10 @@ import {
   prQueueArgs,
   isBotLogin,
   queueChanges,
+  openHumanThreads,
   reviewOf,
   syncAllowed,
+  threadsArgs,
   WAKE_WINDOW_MS,
 } from '../src/pr-queue-facts.ts';
 
@@ -240,5 +242,42 @@ describe('approval counts only people', () => {
   });
   it('a ghost reviewer (no author) counts for nothing', () => {
     expect(reviewOf([rv(null, 'APPROVED')], HEAD_A).state).toBe('none');
+  });
+});
+
+describe('threadsArgs', () => {
+  it('builds the fixed graphql read with the owner, name and number as variables', () => {
+    const a = threadsArgs(1201, 'acme/app');
+    expect(a.slice(0, 2)).toEqual(['api', 'graphql']);
+    expect(a).toEqual(expect.arrayContaining(['-f', 'owner=acme', 'name=app', '-F', 'number=1201']));
+    expect(a.find((x) => x.startsWith('query='))).toMatch(/reviewThreads\(first: 100\).*isResolved/);
+  });
+  it('refuses a bad number or slug', () => {
+    expect(() => threadsArgs(0, 'acme/app')).toThrow();
+    expect(() => threadsArgs(3, 'acme')).toThrow();
+  });
+});
+
+describe('openHumanThreads', () => {
+  const thread = (login: string | null, isResolved = false) => ({ isResolved, comments: { nodes: [{ author: login === null ? null : { login } }] } });
+  const out = (nodes: unknown[], totalCount = nodes.length) =>
+    JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { totalCount, nodes } } } } });
+  it('counts unresolved threads per person, most first', () => {
+    const r = openHumanThreads(out([thread('bhargysh-sc'), thread('bhargysh-sc'), thread('bhargysh-sc'), thread('bhargysh-sc'), thread('alice')]));
+    expect(r).toEqual({ by: [{ login: 'bhargysh-sc', count: 4 }, { login: 'alice', count: 1 }], truncated: false });
+  });
+  it('leaves out resolved threads, bot threads and threads without an author', () => {
+    const r = openHumanThreads(out([thread('alice', true), thread('cursor'), thread('copilot-pull-request-reviewer[bot]'), thread(null), thread('bob')]));
+    expect(r).toEqual({ by: [{ login: 'bob', count: 1 }], truncated: false });
+  });
+  it('is empty when every thread is resolved', () => {
+    expect(openHumanThreads(out([thread('alice', true)]))).toEqual({ by: [], truncated: false });
+  });
+  it('says so when the PR has more threads than the read kept', () => {
+    expect(openHumanThreads(out([thread('alice')], 150))?.truncated).toBe(true);
+  });
+  it('is null for output that is not the thread shape, or a PR that is not found', () => {
+    expect(openHumanThreads('not json')).toBeNull();
+    expect(openHumanThreads(JSON.stringify({ data: { repository: { pullRequest: null } } }))).toBeNull();
   });
 });
