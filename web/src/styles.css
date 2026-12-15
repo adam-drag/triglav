@@ -863,3 +863,23 @@ tr.clickable { cursor: pointer; }
 .repo-settings { border-top: 1px solid var(--line); padding: 8px 0; display: flex; flex-direction: column; gap: 6px; }
 .setting-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; margin: 6px 0; }
 .setting-form .muted, .setting-form .field-error { flex-basis: 100%; margin: 0; }
+
+/* PR queue card (web/src/App.tsx, PrQueueCard). Wide: one row per PR; narrow (the panel is under 760px): PR on its own line. */
+.pq-card { container-type: inline-size; }
+.pq-head-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.pq-head-line .button, .pq-head-line button { margin-left: auto; }
+.pq-synced { font-size: 12px; }
+.pq-row { display: grid; grid-template-columns: minmax(200px, 1.5fr) 90px 90px 90px minmax(130px, 1.1fr) minmax(130px, 1.1fr); gap: 8px 12px; padding: 9px 0; border-top: 1px solid var(--line); align-items: start; font-size: 13px; }
+.pq-head { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-top: none; padding-top: 0; }
+.pq-pr a { font-family: ui-monospace, monospace; }
+.pq-sub { font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
+.pq-ci { font-weight: 600; }
+.pq-ci-pass { color: var(--good); }
+.pq-ci-fail { color: var(--bad); }
+.pq-ci-pending { color: var(--warn); }
+.pq-overlap { color: var(--warn); overflow-wrap: anywhere; }
+@container (max-width: 760px) {
+  .pq-head { display: none; }
+  .pq-row { grid-template-columns: 1fr 1fr; }
+  .pq-pr { grid-column: 1 / -1; }
+}
