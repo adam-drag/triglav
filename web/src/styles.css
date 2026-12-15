@@ -869,7 +869,7 @@ tr.clickable { cursor: pointer; }
 .pq-head-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .pq-head-line .button, .pq-head-line button { margin-left: auto; }
 .pq-synced { font-size: 12px; }
-.pq-row { display: grid; grid-template-columns: minmax(200px, 1.5fr) 90px 90px 90px minmax(130px, 1.1fr) minmax(130px, 1.1fr); gap: 8px 12px; padding: 9px 0; border-top: 1px solid var(--line); align-items: start; font-size: 13px; }
+.pq-row { display: grid; grid-template-columns: minmax(200px, 1.5fr) 80px 70px 80px 80px minmax(130px, 1fr) minmax(130px, 1fr); gap: 8px 12px; padding: 9px 0; border-top: 1px solid var(--line); align-items: start; font-size: 13px; }
 .pq-head { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); border-top: none; padding-top: 0; }
 .pq-pr a { font-family: ui-monospace, monospace; }
 .pq-sub { font-size: 12px; margin-top: 2px; overflow-wrap: anywhere; }
@@ -878,6 +878,12 @@ tr.clickable { cursor: pointer; }
 .pq-ci-fail { color: var(--bad); }
 .pq-ci-pending { color: var(--warn); }
 .pq-overlap { color: var(--warn); overflow-wrap: anywhere; }
+.pq-pos { font-weight: 650; font-size: 15px; }
+.pq-risk { font-weight: 600; }
+.pq-risk-low { color: var(--good); }
+.pq-risk-medium { color: var(--warn); }
+.pq-risk-high { color: var(--bad); }
+.pq-stale { color: var(--muted); opacity: 0.6; }
 @container (max-width: 760px) {
   .pq-head { display: none; }
   .pq-row { grid-template-columns: 1fr 1fr; }

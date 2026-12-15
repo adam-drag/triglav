@@ -122,10 +122,10 @@ describe.skipIf(!TEST_DB_URL)('initiatives', () => {
     expect(JSON.stringify(theirs)).not.toContain('which host');
     expect((await r.call('get_initiative')).body.result).toMatchObject({ key: r.key, current_version: 1 });
     expect((await r.call('list_blockers', {})).body.result).toEqual({ blockers: [], next: null });
-    // Its tools are the nineteen initiative tools (jira_search and jira_get_issue read Jira, the Jira feature) (get_job and get_code_review read its jobs, post_message posts on them, read_report is the phase 5 addition, list_blockers the blocker one, decide_blocker
+    // get_pr_queue and update_pr_queue are the PR queue's judgement tools (the Architect's write is a judgement, not a design version). Its tools are the nineteen initiative tools (jira_search and jira_get_issue read Jira, the Jira feature) (get_job and get_code_review read its jobs, post_message posts on them, read_report is the phase 5 addition, list_blockers the blocker one, decide_blocker
     // auto mode's, refused while auto mode is off, suggest_replies the D10 one, propose_action the commands one), and the two
     // kinds of chat never share actions.
-    expect((await r.client.listTools()).tools.map((t) => t.name).sort()).toEqual(['answer_release_notes', 'answer_staff_question', 'buildkite_build', 'decide_blocker', 'escalate', 'get_code_review', 'get_design', 'get_initiative', 'get_job', 'jira_get_issue', 'jira_search', 'list_blockers', 'post_message', 'propose_action', 'propose_addendum', 'propose_design_revision', 'read_figma', 'read_report', 'read_thread', 'suggest_replies']);
+    expect((await r.client.listTools()).tools.map((t) => t.name).sort()).toEqual(['answer_release_notes', 'answer_staff_question', 'buildkite_build', 'decide_blocker', 'escalate', 'get_code_review', 'get_design', 'get_initiative', 'get_job', 'get_pr_queue', 'jira_get_issue', 'jira_search', 'list_blockers', 'post_message', 'propose_action', 'propose_addendum', 'propose_design_revision', 'read_figma', 'read_report', 'read_thread', 'suggest_replies', 'update_pr_queue']);
     expect((await r.call('get_initiative')).body.result.auto_mode).toEqual({ on: false, until: null });
     const { proposeAction } = await import('../src/operator-actions.ts');
     const op = await createChat(env.ctx, { text: 'hi' });

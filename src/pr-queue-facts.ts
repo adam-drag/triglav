@@ -131,3 +131,83 @@ export const SYNC_MIN_GAP_MS = 60_000;
 export function syncAllowed(lastRequestedAt: Date | null, now: Date): boolean {
   return lastRequestedAt === null || now.getTime() - lastRequestedAt.getTime() >= SYNC_MIN_GAP_MS;
 }
+
+// ---------------------------------------------------------------- judgement and wakes (PR 2)
+
+/** The Architect's judgement of one PR, as update_pr_queue takes it. */
+export const JudgementItemSchema = z.object({
+  pr: z.number().int().min(1).max(999_999_999).describe('The PR number, one of the open PRs of your initiative.'),
+  position: z.number().int().min(1).max(999).describe('Its merge position among the PRs you give in this call; 1 merges first.'),
+  risk: z.enum(['low', 'medium', 'high']),
+  risk_note: z.string().min(1).max(300).describe('One or two short sentences on the risk.'),
+  client_calls: z.array(z.string().min(1).max(200)).max(4).describe('Open product calls for the Client, each one short line. Empty when there are none.'),
+  merge_condition: z.string().min(1).max(300).describe('The condition to merge, in words, for example "after #1201 is merged". Use "none" when there is none.'),
+  checked_at_sha: z.string().regex(/^[0-9a-f]{40}$/).describe('The head sha of this PR as get_pr_queue shows it now.'),
+});
+export type JudgementItem = z.infer<typeof JudgementItemSchema>;
+
+/**
+ * The checks of an update_pr_queue call, before anything is written: each PR is one of the initiative's open PRs that has been
+ * read, named once, and judged at its current head sha. Positions are unique within the call. Returns the reasons refused, or
+ * none when the call is good. `queue` is the PRs the server holds for the initiative (open and read).
+ */
+export function judgementErrors(items: JudgementItem[], queue: { number: number; head: string | null }[]): string[] {
+  const errors: string[] = [];
+  const byNumber = new Map(queue.map((q) => [q.number, q.head]));
+  const seenPr = new Set<number>();
+  const seenPos = new Set<number>();
+  for (const it of items) {
+    if (!byNumber.has(it.pr)) errors.push(`PR #${it.pr} is not an open PR of this initiative that has been read.`);
+    else if (byNumber.get(it.pr) !== it.checked_at_sha) errors.push(`PR #${it.pr} is at head ${byNumber.get(it.pr)?.slice(0, 7) ?? 'unknown'}, not ${it.checked_at_sha.slice(0, 7)}. Read the queue again and judge the current head.`);
+    if (seenPr.has(it.pr)) errors.push(`PR #${it.pr} is given twice in this call.`);
+    if (seenPos.has(it.position)) errors.push(`Position ${it.position} is given twice in this call.`);
+    seenPr.add(it.pr);
+    seenPos.add(it.position);
+  }
+  return errors;
+}
+
+/** A judgement is stale when the PR's head moved after it was written. Stale is shown, never hidden. */
+export function isStale(checkedAtSha: string | null, head: string | null): boolean {
+  return checkedAtSha !== null && head !== null && checkedAtSha !== head;
+}
+
+/** A fact of one PR as it was at the last read, and as it is now. Null means no read yet. */
+export type QueueFacts = { state: string | null; head: string | null; ci: CiState | null; files: string[] } | null;
+
+/**
+ * The changes a read makes that can change the Architect's opinion: a PR is new, its head moved, it merged, its CI went from
+ * pass to fail or back, or it now changes a file that another open PR changes (a new overlap). A pending-to-pending change, or
+ * a PR that stays as it was, is no change. `others` are the other open PRs of the initiative with their files.
+ */
+export function queueChanges(
+  prev: QueueFacts,
+  next: { number: number; state: string; head: string | null; ci: CiState | null; files: string[] },
+  others: { number: number; files: string[] }[],
+): { kind: 'new' | 'new_head' | 'merged' | 'ci' | 'overlap'; detail: string }[] {
+  const out: { kind: 'new' | 'new_head' | 'merged' | 'ci' | 'overlap'; detail: string }[] = [];
+  if (!prev) {
+    if (next.state === 'OPEN') out.push({ kind: 'new', detail: 'a new open PR' });
+    return out;
+  }
+  if (prev.head && next.head && prev.head !== next.head) out.push({ kind: 'new_head', detail: `head ${prev.head.slice(0, 7)} to ${next.head.slice(0, 7)}` });
+  if (prev.state === 'OPEN' && next.state === 'MERGED') out.push({ kind: 'merged', detail: 'merged' });
+  const settled = (c: CiState | null) => c === 'pass' || c === 'fail';
+  if (settled(prev.ci) && settled(next.ci) && prev.ci !== next.ci) out.push({ kind: 'ci', detail: `CI ${prev.ci} to ${next.ci}` });
+  if (next.state === 'OPEN') {
+    for (const o of others) {
+      const now = next.files.some((f) => o.files.includes(f));
+      const before = (prev.files ?? []).some((f) => o.files.includes(f));
+      if (now && !before) out.push({ kind: 'overlap', detail: `changes a file of #${o.number}` });
+    }
+  }
+  return out;
+}
+
+/** Events older than this window send one wake for their initiative. */
+export const WAKE_WINDOW_MS = 2 * 60_000;
+
+/** The initiatives whose oldest pending event is past the window. Each appears once, however many events it holds. */
+export function dueInitiatives(oldest: { initiative_id: string; at: Date }[], now: Date): string[] {
+  return oldest.filter((o) => now.getTime() - o.at.getTime() >= WAKE_WINDOW_MS).map((o) => o.initiative_id);
+}

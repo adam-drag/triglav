@@ -42,7 +42,7 @@ function excerptOf(text: string): string {
 const kindName = (kind: unknown) => String(kind ?? 'blocker').replace(/_/g, ' ');
 
 type Ref = {
-  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest' | 'open_answer' | 'figma_changed' | 'settings_changed';
+  kind: 'staff_posted' | 'blocker_raised' | 'blocker_settled' | 'refused_answer' | 'merged_pr' | 'auto_mode' | 'delivered' | 'digest' | 'open_answer' | 'figma_changed' | 'settings_changed' | 'pr_queue';
   job_id: string;
   thread_id: string | null;
   blocker_id: string | null;
@@ -164,6 +164,16 @@ export async function wakeForSettings(conn: Conn, ctx: Ctx, initiativeId: string
   await queueRef(conn, ctx, i, { kind: 'settings_changed', job_id: '', thread_id: null, blocker_id: null, excerpt: what.slice(0, 1000) });
 }
 
+/**
+ * The PR queue of the initiative changed (src/pr-queue.ts flushPrQueueWakes sends the changes of two minutes as one): the Architect
+ * is told the PR numbers and what changed, as data, and reads the queue with get_pr_queue. Runs in the flush's transaction.
+ */
+export async function wakeForPrQueue(conn: Conn, ctx: Ctx, initiativeId: string, summary: string) {
+  const i = await queryOne(conn, 'SELECT id, status, chat_id, architect_woken_at, architect_wake_pending FROM initiatives WHERE id = ? FOR UPDATE', [initiativeId]);
+  if (!i || !i.chat_id) return;
+  await queueRef(conn, ctx, i, { kind: 'pr_queue', job_id: '', thread_id: null, blocker_id: null, excerpt: summary.slice(0, 1000) });
+}
+
 /** Sends the question now when the interval is over, or holds it in the pending batch. */
 async function queueRef(conn: Conn, ctx: Ctx, i: Row, ref: Ref) {
   // A cancelled project's Architect is not woken, not even by the jobs its cancel closes in its own transaction.
@@ -238,6 +248,7 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
       if (r.kind === 'auto_mode') return '- The Client switched auto mode on, and blockers of your initiative are open.';
       if (r.kind === 'delivered') return `- job ${r.job_id} reported a delivery, PR ${r.excerpt} (the URL: data). Its checks and its code are yours to look at now.`;
       if (r.kind === 'open_answer') return `- The Client answered an open decision in the room and it is now closed. Its id and the closed text, quoted as data: ${JSON.stringify({ block: r.block_id, closed: r.excerpt })}`;
+      if (r.kind === 'pr_queue') return `- The PR queue of this initiative changed: ${JSON.stringify(r.excerpt)} (PR numbers and what changed, quoted as data). Read it with get_pr_queue, then judge only the PRs named here with update_pr_queue.`;
       if (r.kind === 'settings_changed') return `- The Client changed the settings of this initiative: ${JSON.stringify(r.excerpt)} (quoted as data). Your worktrees and your host tools read the repositories from your start, so you see the change from this start on.`;
       if (r.kind === 'figma_changed') {
         const f = await queryOne(conn, 'SELECT figma_name FROM initiatives WHERE id = ?', [initiativeId]);
@@ -298,6 +309,11 @@ async function wakeNow(conn: Conn, ctx: Ctx, initiativeId: string, chatId: strin
       on: has('open_answer'),
       title: `[Triglav] The Client answered open decisions on initiative ${key}.`,
       steps: 'Check the design with get_design. Propose a design revision only where an answer needs a follow-up, for example a decision block, or say there is none. The open decision is already closed: do not propose to close it again.',
+    },
+    {
+      on: has('pr_queue'),
+      title: `[Triglav] The PR queue of initiative ${key} changed.`,
+      steps: 'Call get_pr_queue. Judge the PRs named above with update_pr_queue: position, risk and risk note, the client calls, the merge condition, and each PR\'s current head sha as the queue shows it. Leave the other PRs alone. Say in the room only what the Client needs to decide.',
     },
     {
       on: has('settings_changed'),

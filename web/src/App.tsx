@@ -2648,7 +2648,7 @@ function OverviewTab({ k, version }: { k: string; version: number }) {
   );
 }
 
-/** The PR queue card (src/pr-queue.ts): the open PRs of this initiative's jobs, with their facts. Facts only; no merge position yet. */
+/** The PR queue card (src/pr-queue.ts): the open PRs of this initiative's jobs, with their facts and the Architect's judgement. */
 type PrQueueRow = {
   number: number;
   title: string;
@@ -2668,6 +2668,7 @@ type PrQueueRow = {
   blockers: { kind: string; responsible: string }[];
   read_at: string | null;
   error: string | null;
+  judgement: { position: number; risk: 'low' | 'medium' | 'high'; risk_note: string; client_calls: string[]; merge_condition: string; checked_at_sha: string; stale: boolean } | null;
 };
 type PrQueue = { key: string; rows: PrQueueRow[]; last_sync_at: string | null; sync_available_at: string | null };
 
@@ -2715,25 +2716,35 @@ function PrQueueCard({ k, version }: { k: string; version: number }) {
       {rows.length > 0 && (
         <>
           <div className="pq-row pq-head" role="row">
-            <div>PR</div><div>CI</div><div>Ready</div><div>Area</div><div>Waits for</div><div>Overlap</div>
+            <div>Pos · PR</div><div>CI</div><div>Ready</div><div>Area</div><div>Risk</div><div>Waits for</div><div>Overlap</div>
           </div>
           {rows.map((r) => (
             <div className="pq-row" role="row" key={`${r.number}-${r.job_id}`} data-testid="pr-queue-row">
               <div className="pq-pr">
+                <span className={`pq-pos${r.judgement?.stale ? ' pq-stale' : ''}`}>{r.judgement ? r.judgement.position : '-'}</span>{' '}
                 <a href={r.url} target="_blank" rel="noreferrer">#{r.number}</a> {r.title}
                 <div className="muted pq-sub">{r.jira ? `${r.jira} · ` : ''}{r.card_key ?? 'no card'}{r.head_sha ? ` · head ${r.head_sha}` : ''}</div>
+                {r.judgement && <div className={`pq-sub${r.judgement.stale ? ' pq-stale' : ''}`}>Merge: {r.judgement.merge_condition}</div>}
+                {r.judgement && r.judgement.client_calls.length > 0 && (
+                  <div className="pq-sub">Client calls: {r.judgement.client_calls.join('; ')}</div>
+                )}
                 {r.error && <div className="error pq-sub">{r.error}</div>}
               </div>
               <div>{r.state === 'reading' ? <span className="muted">reading</span> : r.ci ? <span className={`pq-ci pq-ci-${r.ci}`}>{CI_TEXT[r.ci]}</span> : '-'}{r.ci_failed.length > 0 && <div className="muted pq-sub">{r.ci_failed.join(', ')}</div>}</div>
               <div>{r.draft === null ? '-' : r.draft ? 'draft' : 'ready'}{r.review_decision && <div className="muted pq-sub">{r.review_decision.replaceAll('_', ' ').toLowerCase()}</div>}</div>
               <div>{r.area ?? '-'}{r.migrations.length > 0 && <div className="muted pq-sub">migration {r.migrations.map((m) => m.split('/').pop()).join(', ')}</div>}</div>
+              <div className={r.judgement?.stale ? 'pq-stale' : undefined}>
+                {r.judgement ? <span className={`pq-risk pq-risk-${r.judgement.risk}`}>{r.judgement.risk}</span> : <span className="muted">not judged</span>}
+                {r.judgement && <div className="pq-sub">{r.judgement.risk_note}</div>}
+                {r.judgement?.stale && <div className="pq-sub">checked at {r.judgement.checked_at_sha.slice(0, 7)}, head {r.head_sha ?? '-'}</div>}
+              </div>
               <div>{r.blockers.length === 0 ? <span className="muted">nothing</span> : r.blockers.map((b, i) => <div key={i}>{b.kind.replaceAll('_', ' ')}, waits for {b.responsible}</div>)}</div>
               <div>{r.overlap.length === 0 ? <span className="muted">none</span> : r.overlap.map((o) => <div className="pq-overlap" key={o.pr}>#{o.pr} also changes {o.paths.join(', ')}</div>)}</div>
             </div>
           ))}
         </>
       )}
-      <p className="muted pq-sub">Facts from GitHub and the job records, read when you sync. Not checked again on its own yet.</p>
+      <p className="muted pq-sub">Facts are read from GitHub when you sync. The Architect judges the queue when it changes; a judgement written at an older head is greyed.</p>
     </section>
   );
 }
