@@ -210,9 +210,15 @@ describe('approval counts only people', () => {
     expect(isBotLogin('Copilot')).toBe(true);
     expect(isBotLogin('github-actions[bot]')).toBe(true);
     expect(isBotLogin('adam-drag')).toBe(false);
+    expect(isBotLogin('cursor')).toBe(true);
+    expect(isBotLogin('Cursor')).toBe(true);
+    expect(isBotLogin('cursorfan')).toBe(false);
   });
   it('a bot approval alone is not approved', () => {
     expect(reviewOf([rv('copilot-pull-request-reviewer[bot]', 'APPROVED'), rv('Copilot', 'APPROVED')], HEAD_A)).toEqual({ state: 'none', approvers: [], changers: [] });
+  });
+  it('a plain-named bot approval (Cursor) alone is not approved', () => {
+    expect(reviewOf([rv('cursor', 'APPROVED')], HEAD_A)).toEqual({ state: 'none', approvers: [], changers: [] });
   });
   it('a real person approving the current head is approved, and is named', () => {
     expect(reviewOf([rv('alice', 'APPROVED')], HEAD_A)).toEqual({ state: 'approved', approvers: ['alice'], changers: [] });

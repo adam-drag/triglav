@@ -225,9 +225,15 @@ export function dueInitiatives(oldest: { initiative_id: string; at: Date }[], no
 
 export type ReviewState = 'approved' | 'changes_requested' | 'none';
 
-/** A bot's login: GitHub's `[bot]` apps, and Copilot's reviewer under its plain name. Its reviews never approve or block. */
+/**
+ * Bots that post under a plain login, with no `[bot]` suffix (Cursor's reviewer is `cursor`). GitHub marks a bot only in its
+ * GraphQL type, which the read does not ask for, so a bot that is not here and has no suffix is still counted as a person.
+ */
+const PLAIN_BOT_LOGINS = new Set(['cursor', 'bugbot', 'cursor-bugbot', 'copilot', 'github-copilot', 'copilot-pull-request-reviewer', 'dependabot', 'renovate', 'github-actions']);
+
+/** A bot's login: GitHub's `[bot]` apps, and the reviewers in PLAIN_BOT_LOGINS. Its reviews never approve or block. */
 export function isBotLogin(login: string): boolean {
-  return /\[bot\]$/i.test(login) || /^copilot(-|$)/i.test(login);
+  return /\[bot\]$/i.test(login) || PLAIN_BOT_LOGINS.has(login.toLowerCase()) || /^copilot-/i.test(login);
 }
 
 /**
