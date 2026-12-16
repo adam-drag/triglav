@@ -4121,7 +4121,8 @@ function ReviewPanelEditor({ version, detected }: { version: number; detected: J
   const addLens = () => {
     const model = data.default_panel.lenses?.[0] ?? data.default_panel.cheap[0] ?? data.default_panel.strong;
     const lens = lensNames.find((n) => !lenses.some((l) => l.lens === n)) ?? lensNames[0] ?? 'contracts';
-    setDraft({ ...draft, lenses: [...lenses, { runtime: model.runtime, model: model.model, effort: model.effort, lens, shadow: true }] });
+    // The structure lens is a full seat: its P2 findings block, so a new one is not shadow (structure.ts). The others start in shadow mode.
+    setDraft({ ...draft, lenses: [...lenses, { runtime: model.runtime, model: model.model, effort: model.effort, lens, shadow: lens !== 'structure' }] });
   };
   const save = () => run(() => post('/api/review-panel', draft, 'PUT')).then((ok) => ok && reload());
   // The draft comes from the reset answer: when the server already held the default, nothing changes there and the effect that follows it does not run.
@@ -4136,7 +4137,7 @@ function ReviewPanelEditor({ version, detected }: { version: number; detected: J
       <div data-testid="review-panel" data-default={String(data.is_default)}>
         <p className="muted">
           Before a Senior pushes, a panel of read-only reviewers reads its diff. The strong seat is the main reviewer; the cheap seats add a second look at low cost. A lens seat reviews with a specialist checklist (contracts: interfaces and their consumers;
-          integrity: transactions, races, retries and limits). In shadow mode its findings are shown on the job page but never block, and a failed shadow seat does not fail the review. A review takes the panel as it is saved when the Senior asks for it, so
+          integrity: transactions, races, retries and limits; structure: size, duplicated code and the repository's own patterns, with the limits in the repository's .triglav/review.json). In shadow mode its findings are shown on the job page but never block, and a failed shadow seat does not fail the review. A structure finding the Senior calls debatable still blocks until you accept it on the job page. A review takes the panel as it is saved when the Senior asks for it, so
           a review that is already running keeps its seats. If a CLI is missing, or Codex is at its budget stop, a seat runs on the other CLI and the round says so. A lens seat whose model cannot run moves to Codex gpt-6-luna low when Codex is usable,
           else to Claude Sonnet 5.5 low.
         </p>
@@ -4377,8 +4378,55 @@ function ReviewRounds({ jobId, version, names }: { jobId: string; version: numbe
   );
 }
 
+/**
+ * The Client's accept (or take back) of a structure finding the Senior called debatable. A debatable structure finding blocks until
+ * this is recorded (the server's blocks rule). Plain text only; the reason is the Client's own words.
+ */
+function StructureAcceptance({ f, onChange }: { f: Json; onChange: () => void }) {
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const send = async (accept: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await post(`/api/code-review-findings/${f.finding_id}/acceptance`, accept ? { accept, reason: reason.trim() } : { accept }, 'PUT');
+      setReason('');
+      onChange();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (f.accepted_by) {
+    return (
+      <p data-testid="structure-accepted">
+        Accepted by the Client{f.accepted_reason ? `: ${f.accepted_reason}` : ''}.{' '}
+        <button type="button" disabled={busy} onClick={() => void send(false)}>
+          Take back
+        </button>
+        {error && <span className="error"> {error}</span>}
+      </p>
+    );
+  }
+  return (
+    <div data-testid="structure-accept">
+      <p className="attention">This structure finding stays in the way until you accept the Senior's debate of it.</p>
+      <label>
+        Your reason{' '}
+        <textarea value={reason} disabled={busy} maxLength={2000} onChange={(e) => setReason(e.target.value)} />
+      </label>{' '}
+      <button type="button" disabled={busy || reason.trim().length < 5} onClick={() => void send(true)}>
+        Accept as the Client
+      </button>
+      {error && <span className="error"> {error}</span>}
+    </div>
+  );
+}
+
 function CodeReviews({ jobId, version }: { jobId: string; version: number }) {
-  const { data } = useData<Json>(`/api/jobs/${jobId}/reviews`, version);
+  const { data, reload } = useData<Json>(`/api/jobs/${jobId}/reviews`, version);
   if (!data || (data.local.length === 0 && data.copilot.length === 0)) return null;
   return (
     <Section title="Local code review and Copilot rounds">
@@ -4574,6 +4622,7 @@ function CodeReviews({ jobId, version }: { jobId: string; version: number }) {
                       </p>
                     )}
                     <p className="muted">{f.triage ? `Triage: ${f.triage}. ${f.triage_reason ?? ''}` : 'Not triaged'}</p>
+                    {f.structure && f.triage === 'debatable' && <StructureAcceptance f={f} onChange={reload} />}
                   </li>
                 ))}
               </ul>

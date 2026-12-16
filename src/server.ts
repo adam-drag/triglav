@@ -1,4 +1,4 @@
-import { jobReviewsView, recordReviewOutput, reviewsOverview } from './code-review.ts';
+import { acceptStructureFinding, jobReviewsView, recordReviewOutput, reviewsOverview } from './code-review.ts';
 import { resetReviewPanel, reviewPanelView, setReviewPanel } from './review-panel.ts';
 import { closeRunOfLaunch, createPersona, deletePersona, PERSONA_KINDS, recordRunExit, researchOverview, updatePersona } from './research.ts';
 import { existsSync, readFileSync, statSync } from 'node:fs';
@@ -303,6 +303,12 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   });
   // Every job with review rounds, as counts. The Client's Reviews page; the text comes from the route above.
   app.get('/api/reviews', async () => reviewsOverview(ctx.pool));
+  // The Client accepts (or takes back) a structure finding the Senior answered debatable (structure.ts). Client session only: not in OPEN_API_ROUTES.
+  app.put('/api/code-review-findings/:id/acceptance', async (req) => {
+    const id = (req.params as { id: string }).id;
+    const body = z.object({ accept: z.boolean(), reason: z.string().max(2000).optional() }).strict().parse(req.body);
+    return acceptStructureFinding(ctx, { findingId: id, accept: body.accept, reason: body.reason });
+  });
   app.get('/api/threads/:id', async (req) => {
     const t = await readThread(ctx, (req.params as { id: string }).id);
     return { ...t, view_candidates: await viewCandidates(ctx.pool, t.thread.job_id, ctx.clock.now()) };

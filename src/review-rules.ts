@@ -116,6 +116,8 @@ export function isRulePath(path: string): boolean {
   const name = path.slice(path.lastIndexOf('/') + 1);
   if (name === 'AGENTS.md' || name === 'CLAUDE.md' || name === 'AGENT.md') return true;
   if (path === '.github/copilot-instructions.md') return true;
+  // The structure limits of the repository (structure.ts): a change to them is reviewed as a rule change.
+  if (path === '.triglav/review.json') return true;
   if (path.startsWith('.github/instructions/') && path.endsWith('.instructions.md')) return true;
   return /^\.(?:claude|agents)\/skills\/[^/]+\/SKILL\.md$/.test(path);
 }

@@ -227,7 +227,7 @@ describe.skipIf(!TEST_DB_URL)('review panel: saved setting', () => {
   const ask = (senior: Awaited<ReturnType<typeof setup>>['senior'], headSha: string) => requestCodeReview(env.ctx, senior, { worktree: '/home/dev/wt', baseSha: 'a'.repeat(40), headSha }) as Promise<any>;
 
   it('is the default panel until one is saved, and Reset removes the saved row', async () => {
-    expect(await reviewPanelView(env.ctx)).toMatchObject({ is_default: true, panel: configOf(DEFAULT_PANEL), seats: ['strong', 'cheap-claude', 'lens-contracts', 'lens-integrity', 'lens-design'], max_cheap_seats: 4, lenses: ['contracts', 'integrity', 'design'] });
+    expect(await reviewPanelView(env.ctx)).toMatchObject({ is_default: true, panel: configOf(DEFAULT_PANEL), seats: ['strong', 'cheap-claude', 'lens-contracts', 'lens-integrity', 'lens-design', 'lens-structure'], max_cheap_seats: 4, lenses: ['contracts', 'integrity', 'design', 'structure'] });
     const saved = await setReviewPanel(env.ctx, good);
     expect(saved).toMatchObject({ is_default: false, panel: good, seats: ['strong', 'cheap-claude', 'cheap-codex'] });
     expect(await queryOne(env.ctx.pool, `SELECT value FROM settings WHERE name = 'review_panel'`)).toBeTruthy();
@@ -380,10 +380,11 @@ describe.skipIf(!TEST_DB_URL)('review panel: saved setting', () => {
     const first = v.local.find((x) => x.review_id === r.review_id)!;
     expect(first).toMatchObject({ round: 1, status: 'done', verdict: 'changes', base_sha: 'a'.repeat(40), head_sha: 'e'.repeat(40) });
     // The default panel's lens seats run too (Haiku is not listed here, so they moved to Codex) and report nothing.
-    expect(first.seats.map((s) => [s.seat, s.status, s.secs])).toEqual([['strong', 'done', 7], ['cheap-claude', 'done', 7], ['lens-contracts', 'done', 7], ['lens-integrity', 'done', 7]]);
+    expect(first.seats.map((s) => [s.seat, s.status, s.secs])).toEqual([['strong', 'done', 7], ['cheap-claude', 'done', 7], ['lens-contracts', 'done', 7], ['lens-integrity', 'done', 7], ['lens-structure', 'done', 7]]);
     expect(first.seats.find((s) => s.seat === 'cheap-claude')!.tokens).toEqual({ in: 100, cached: null, out: 10, cost_usd: 0.25 });
     // Only Claude reports a cost, so the round's sum is partial.
-    expect(first).toMatchObject({ cost_usd: 0.25, cost_partial: true });
+    // The Claude seats report a cost: the cheap seat and the structure seat, which runs on Sonnet. The lens seats moved to Codex here.
+    expect(first).toMatchObject({ cost_usd: 0.5, cost_partial: true });
     expect(first.findings).toHaveLength(1);
     // The text is stored and returned as it came: the dashboard shows it as plain text.
     expect(first.findings[0]).toMatchObject({ severity: 'P2', title: 'Crash <script>alert(1)</script>', body: '[link](javascript:x)', reviewers: ['strong'], reviewer_count: 1, triage: null });

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
 import { raiseBlocker, resolveBlocker } from '../src/blockers.ts';
-import { unavailableSeatReason, answerFinding, failReviewRun, getCodeReview, jobReviewsView, recordReviewOutput, requestCodeReview, timeoutReviewRuns } from '../src/code-review.ts';
+import { acceptStructureFinding, unavailableSeatReason, answerFinding, failReviewRun, getCodeReview, jobReviewsView, recordReviewOutput, requestCodeReview, timeoutReviewRuns } from '../src/code-review.ts';
 import { exec, query, queryOne } from '../src/db.ts';
 import { readEvents, STAFF_WAKE_TYPES } from '../src/events.ts';
 import { createSpawnTicket, registerJob, updateJob } from '../src/jobs.ts';
@@ -101,7 +101,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
       ['cheap-claude', 'claude-code', 'claude-sonnet-5-5', 'low'],
     ]);
     const launch: any = await nextLaunch(env.ctx);
-    expect(Object.keys(launch).sort()).toEqual(['answers_resolved', 'base_branch', 'base_sha', 'cwd', 'effort', 'expect_ancestor', 'expect_merge_base', 'head_sha', 'id', 'kind', 'model', 'prompt', 'run_id', 'runtime', 'seat']);
+    expect(Object.keys(launch).sort()).toEqual(['answers_resolved', 'base_branch', 'base_sha', 'cwd', 'effort', 'expect_ancestor', 'expect_merge_base', 'head_sha', 'id', 'kind', 'lens', 'model', 'prompt', 'run_id', 'runtime', 'seat']);
     expect(launch.seat).toMatch(/^(strong|cheap-claude)$/);
     // The three launches share one timestamp, so which one the runner takes first is not fixed.
     expect(launch).toMatchObject({ kind: 'code_review', cwd: WT, base_sha: BASE, head_sha: HEAD });
@@ -864,7 +864,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
     });
     const out = (findings: Record<string, object[]>, fail: string[] = []) =>
       Object.fromEntries(
-        ['strong', 'cheap-claude', 'lens-contracts', 'lens-integrity'].map((seat) => [seat, fail.includes(seat) ? { code: 1, stdout: '', stderr: 'boom' } : { stdout: seat === 'strong' ? codexOut(findings[seat] ?? []) : claudeOut(findings[seat] ?? []) }]),
+        ['strong', 'cheap-claude', 'lens-contracts', 'lens-integrity', 'lens-structure'].map((seat) => [seat, fail.includes(seat) ? { code: 1, stdout: '', stderr: 'boom' } : { stdout: seat === 'strong' ? codexOut(findings[seat] ?? []) : claudeOut(findings[seat] ?? []) }]),
       );
     const shadowFinding = finding({ severity: 'P0', title: 'Retry makes a new id that the page does not follow', body: 'The page keeps the old id.', sites: [{ file: 'web/src/x.tsx', line: 40 }] });
 
@@ -876,6 +876,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
         ['cheap-claude', 'claude-code', 'claude-sonnet-5-5', 'low', null, false],
         ['lens-contracts', 'claude-code', 'claude-haiku-5-5', 'medium', 'contracts', true],
         ['lens-integrity', 'claude-code', 'claude-haiku-5-5', 'medium', 'integrity', true],
+        ['lens-structure', 'claude-code', 'claude-sonnet-5-5', 'medium', 'structure', false],
       ]);
       const launches = await runSeats(out({}));
       const prompts = Object.fromEntries(launches.map((l: any) => [l.seat, l.prompt as string]));
@@ -888,6 +889,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
         ['cheap-claude', null, false, 'done'],
         ['lens-contracts', 'contracts', true, 'done'],
         ['lens-integrity', 'integrity', true, 'done'],
+        ['lens-structure', 'structure', false, 'done'],
       ]);
       expect(review).toMatchObject({ status: 'done', verdict: 'ok' });
     });
@@ -918,7 +920,7 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
         expect(l.prompt, l.seat).toContain(`[id ${real.finding_id}]`);
         expect(l.prompt, l.seat).not.toContain(shadow.finding_id);
       }
-      expect(launches.map((l: any) => l.answers_resolved)).toEqual([true, true, true, true]);
+      expect(launches.map((l: any) => l.answers_resolved)).toEqual([true, true, true, true, true]);
       expect(await gateAt(env.ctx.pool, jobId, head2)).toMatchObject({ passes: true });
       // A shadow-only round passes the gate: only shadow seats found something.
       const head3 = 'd'.repeat(40);
@@ -928,6 +930,46 @@ describe.skipIf(!TEST_DB_URL)('local code review', () => {
       expect(v3).toMatchObject({ status: 'done', verdict: 'ok', blocking: [] });
       expect(v3.findings.map((f: any) => f.shadow)).toEqual([true, true]);
       expect(await gateAt(env.ctx.pool, jobId, head3)).toMatchObject({ passes: true });
+    });
+
+    it('a structure P2 the Senior calls debatable blocks until the Client accepts it, a new answer takes the acceptance back, and only a structure finding can be accepted', async () => {
+      const { senior } = await setup();
+      const r = await ask(senior);
+      await runSeats(out({ 'lens-structure': [finding({ severity: 'P2', title: 'Limit copied from the list page', body: 'The same 20 lines are in two files.', sites: [{ file: 'web/src/b.tsx', line: 12 }] })], 'cheap-claude': [finding({ severity: 'P2', title: 'Missing test for the empty list', body: 'No test covers it.', sites: [{ file: 'src/c.ts', line: 4 }] })] }));
+      const before = (await getCodeReview(env.ctx, senior, r.review_id)) as any;
+      const structure = before.findings.find((f: any) => f.title === 'Limit copied from the list page');
+      const plain = before.findings.find((f: any) => f.title === 'Missing test for the empty list');
+      expect(structure).toMatchObject({ structure: true, accepted_by: null });
+      expect(plain).toMatchObject({ structure: false });
+      expect(before).toMatchObject({ verdict: 'changes' });
+      // The Senior calls both debatable: the structure one still blocks, the plain one stops blocking.
+      // The plain finding is still unanswered, so it blocks too; the structure one blocks because its debate is not accepted.
+      const first = await answerFinding(env.ctx, senior, { reviewId: r.review_id, findingId: structure.finding_id, triage: 'debatable', reason: 'The two copies are the same on purpose.' });
+      expect(first).toMatchObject({ verdict: 'changes' });
+      expect(first.blocking).toContain(structure.finding_id);
+      expect(await answerFinding(env.ctx, senior, { reviewId: r.review_id, findingId: plain.finding_id, triage: 'debatable', reason: 'The list is covered by the e2e test.' })).toMatchObject({ verdict: 'changes', blocking: [structure.finding_id] });
+      // The Client's accept needs a reason, a finding of the structure lens, and a debatable answer.
+      await expect(acceptStructureFinding(env.ctx, { findingId: structure.finding_id, accept: true, reason: 'no' })).rejects.toThrow(/reason/);
+      await expect(acceptStructureFinding(env.ctx, { findingId: plain.finding_id, accept: true, reason: 'Covered by the e2e test.' })).rejects.toThrow(/Only a structure finding/);
+      expect(await acceptStructureFinding(env.ctx, { findingId: structure.finding_id, accept: true, reason: 'Two copies until the shared form lands.' })).toMatchObject({ accepted: true, verdict: 'ok', blocking: [] });
+      const accepted = (await getCodeReview(env.ctx, senior, r.review_id)) as any;
+      expect(accepted.findings.find((f: any) => f.finding_id === structure.finding_id)).toMatchObject({ accepted_by: 'client', accepted_reason: 'Two copies until the shared form lands.' });
+      expect(accepted).toMatchObject({ verdict: 'ok' });
+      // The Senior answers again: the Client's acceptance of the old answer no longer counts.
+      expect(await answerFinding(env.ctx, senior, { reviewId: r.review_id, findingId: structure.finding_id, triage: 'debatable', reason: 'Still the same on purpose.' })).toMatchObject({ verdict: 'changes' });
+      expect(await queryOne(env.ctx.pool, `SELECT accepted_by FROM code_review_findings WHERE id = ?`, [structure.finding_id])).toEqual({ accepted_by: null });
+      // Taking the acceptance back blocks again.
+      expect(await acceptStructureFinding(env.ctx, { findingId: structure.finding_id, accept: true, reason: 'Accepted for now.' })).toMatchObject({ verdict: 'ok' });
+      expect(await acceptStructureFinding(env.ctx, { findingId: structure.finding_id, accept: false })).toMatchObject({ accepted: false, verdict: 'changes' });
+    });
+
+    it('takes the structure acceptance only from the Client session, never from the runner key or without a session', async () => {
+      const app = buildServer(env.ctx, { ...(await testServerKeys()), webDir: '/nonexistent' });
+      const put = (headers: Record<string, string>) => app.inject({ method: 'PUT', url: '/api/code-review-findings/fnd_0000000000000000/acceptance', headers: { 'content-type': 'application/json', ...headers }, payload: JSON.stringify({ accept: true, reason: 'Accepted by the Client.' }) });
+      expect((await put({})).statusCode).toBe(401);
+      expect((await put({ authorization: `Bearer ${TEST_RUNNER_KEY}` })).statusCode).toBe(401);
+      expect((await put({ authorization: `Bearer ${TEST_ENROLLMENT_KEY}` })).statusCode).toBe(401);
+      await app.close();
     });
 
     it('blocks as today when a blocking seat reported the same finding as a shadow seat', async () => {
