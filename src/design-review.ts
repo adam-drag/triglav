@@ -16,6 +16,19 @@ export async function designForReview(conn: Conn, jobId: string): Promise<string
 }
 
 /**
+ * The note of the card the job was started from (or its parent was), at the design version it was started from: the Client's or
+ * the Architect's words, where a large change is accepted (structure.ts). Null when no card started the job or the card has no note.
+ */
+export async function cardNoteForReview(conn: Conn, jobId: string): Promise<string | null> {
+  const start = await cardStartOfJobOrParent(conn, jobId);
+  if (!start) return null;
+  const v = await queryOne(conn, 'SELECT doc FROM initiative_versions WHERE initiative_id = ? AND version = ?', [start.initiative_id, start.started_from_version]);
+  if (!v) return null;
+  const card = parseJson<Doc>(v.doc).blocks.find((b): b is Extract<Block, { kind: 'card' }> => b.kind === 'card' && b.id === start.card_key);
+  return card?.note ?? null;
+}
+
+/**
  * The card's design as the review reads it: its goal, scope, out of scope and acceptance, and the decisions and contracts the card
  * lists, in full (the same lists the Staff prompt gives its job). A superseded decision keeps its notice, as the Staff prompt does.
  * Null when the document has no such card.

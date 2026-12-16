@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { Agent } from './agents.ts';
 import { raiseBlockerTx } from './blockers.ts';
+import { cardAcceptsLargePr, SIZE_TITLE, sizeRule } from './structure.ts';
 import { tx, type Ctx } from './context.ts';
 import { exec, json, parseJson, query, queryOne, type Conn, type Row } from './db.ts';
 import { emit } from './events.ts';
@@ -12,7 +13,7 @@ import { LOCAL_ROUNDS, workState } from './review-gate.ts';
 import { outsideDelta, parseRanges, unionRanges, type FileRanges } from './review-ranges.ts';
 import { BASE_BRANCH, parseChangedPaths, parseRulesSummary } from './review-rules.ts';
 import { recordWorktree } from './worktrees.ts';
-import { designForReview } from './design-review.ts';
+import { cardNoteForReview, designForReview } from './design-review.ts';
 import { cardStartOfJobOrParent } from './card-links.ts';
 
 /*
@@ -43,7 +44,7 @@ export type Family = 'codex' | 'claude';
 export const familyOf = (runtime: string): Family | null => (runtime === 'codex' ? 'codex' : runtime === 'claude-code' ? 'claude' : null);
 
 /** The specialist lenses a lens seat can have. Each adds a checklist to the shared steps of the prompt (LENS_TEXT). A seat without a lens is a generalist. */
-export const LENSES = ['contracts', 'integrity', 'design'] as const;
+export const LENSES = ['contracts', 'integrity', 'design', 'structure'] as const;
 export type Lens = (typeof LENSES)[number];
 
 export interface PanelSeat {
@@ -74,6 +75,8 @@ export const DEFAULT_PANEL: PanelSeat[] = [
   { seat: 'lens-integrity', kind: 'lens', runtime: 'claude-code', model: 'claude-haiku-5-5', effort: 'medium', lens: 'integrity', shadow: true },
   // The design lens runs only on a job a card of an initiative started (requestCodeReview drops it otherwise, with a note).
   { seat: 'lens-design', kind: 'lens', runtime: 'claude-code', model: 'claude-haiku-5-5', effort: 'medium', lens: 'design', shadow: true },
+  // The structure lens blocks: its P2 findings stand like any other P2 (structure.ts, Client decision on the structure review, 2026-12-16).
+  { seat: 'lens-structure', kind: 'lens', runtime: 'claude-code', model: 'claude-sonnet-5-5', effort: 'medium', lens: 'structure', shadow: false },
 ];
 
 export const MAX_CHEAP_SEATS = 4;
@@ -480,6 +483,8 @@ export interface SeatFinding extends RawFinding {
   index?: number;
   /** Reported by a shadow seat: it can never make a finding block. */
   shadow?: boolean;
+  /** Reported by the structure lens: a debatable answer stands until the Client accepts it (blocks). */
+  structure?: boolean;
 }
 /** One raw report inside a merged finding. Its own text and sites stay in code_review_runs.findings_json. */
 export interface FindingSource {
@@ -497,6 +502,8 @@ export interface MergedFinding extends RawFinding {
   omitted_sites: number;
   /** Every report came from a shadow seat: the finding is shown and never blocks. */
   shadow: boolean;
+  /** Some report came from the structure lens. Any one is enough, so a generalist's report cannot clear a structure finding by a debatable answer. */
+  structure: boolean;
 }
 
 const STOP = new Set('the and for that this with from when are not but can its has was were will into than then them they their have been any all one use used using does did should would could may might also only more most such via per out off over under'.split(' '));
@@ -601,7 +608,7 @@ export function mergeFindings(all: SeatFinding[]): MergedFinding[] {
     }
     const reviewers = [...new Set(c.map((f) => f.seat))];
     const sources = c.map((f): FindingSource => ({ run_id: f.run_id ?? null, seat: f.seat, index: f.index ?? null, severity: f.severity }));
-    return { severity: lead.severity, title: lead.title, body: lead.body, sites, reviewers, reviewer_count: reviewers.length, sources, omitted_sites: seen.size - sites.length, shadow: c.every((f) => !!f.shadow) };
+    return { severity: lead.severity, title: lead.title, body: lead.body, sites, reviewers, reviewer_count: reviewers.length, sources, omitted_sites: seen.size - sites.length, shadow: c.every((f) => !!f.shadow), structure: c.some((f) => !!f.structure) };
   });
   return merged.sort((a, b) => rank(a.severity) - rank(b.severity) || b.reviewer_count - a.reviewer_count);
 }
@@ -612,14 +619,19 @@ export function mergeFindings(all: SeatFinding[]): MergedFinding[] {
  * sha and a new review. P3 never stands, and neither does a shadow finding (only shadow seats reported it), whatever its
  * severity or answer.
  */
-export function blocks(f: { severity: string; triage: string | null; shadow?: unknown }): boolean {
+export function blocks(f: { severity: string; triage: string | null; shadow?: unknown; structure?: unknown; accepted_by?: unknown }): boolean {
   if (f.shadow) return false;
   if (f.severity === 'P0' || f.severity === 'P1') return f.triage !== 'invalid';
-  if (f.severity === 'P2') return f.triage === null || f.triage === 'valid';
+  if (f.severity === 'P2') {
+    if (f.triage === null || f.triage === 'valid') return true;
+    // A structure finding the Senior calls debatable stands until the Client accepts it: the Senior judged its own code (structure.ts).
+    if (f.triage === 'debatable' && f.structure && !f.accepted_by) return true;
+    return false;
+  }
   return false;
 }
 
-export const verdictOf = (findings: { severity: string; triage: string | null; shadow?: unknown }[]): 'ok' | 'changes' => (findings.some(blocks) ? 'changes' : 'ok');
+export const verdictOf = (findings: { severity: string; triage: string | null; shadow?: unknown; structure?: unknown; accepted_by?: unknown }[]): 'ok' | 'changes' => (findings.some(blocks) ? 'changes' : 'ok');
 
 // ---------------------------------------------------------------- prompt
 
@@ -671,16 +683,26 @@ export const LENS_TEXT: Record<Lens, string> = {
 - a change that contradicts a decision, a contract or an acceptance criterion above is a finding: name the item and the line. A new route, field or behaviour that the design does not mention is not a finding by itself.
 Report only what you can point at in the code. A design that is silent on a point is not a defect: say nothing about it.`,
   integrity: `The data and the state the change writes: transactions and the scope of each lock, check-then-act between a read and a write, idempotency and retries (what a second call or a replay does), races between two callers or two processes, state machines and transitions that should be illegal, partial writes and cleanup on error or timeout, migrations that meet existing rows, and limits, quotas or guards that a new path skips while the old path enforces them. For each write the diff adds or changes, find the other paths that write the same data or enforce the same rule and check that they still agree.`,
+  structure: `The shape of the code the change adds or moves: how big its pieces are, how they are split between files, and whether they repeat what the repository already has. Only hand-written code is in scope; generated files (*.pb.go, *_pb.*, *.po catalogs, mocks, lockfiles) are never a finding. The limits are the repository's own, in the "Structure limits" section below. Check:
+- size: a function or component the change adds or grows is longer than the function limit, or its JSX nests deeper than the JSX limit. A reason given in the PR notes is what makes it acceptable, and only then it is not a finding. A finding is P2, names the function and its line range, and gives the split: which part moves into which file.
+- duplication: a block of the duplicate limit or more lines that appears near-identically in two files of the change, or a component, hook or helper the change copies. A finding is P2 and names both sites (file and line range).
+- repository pattern: before you judge a new file, read two or three siblings of the same kind in the repository (for a route file, the other routes in its folder and their components folder). A file that departs from how they split route, components, hooks and stories is a finding that cites the sibling it should follow and gives the concrete split (move X to a components file, reuse hook Y). Judge a file against its siblings, not against your taste.
+- reuse: a hook, helper or component the change re-implements when an equivalent exists in the base or in the same change is P2, and the finding names the existing one.
+- dead structure: a wrapper that only renders its children, a prop that nothing reads, a button with no handler inside a clickable row. P3.`,
 };
 
-function lensSection(lens: Lens): string {
+/**
+ * What a seat is told about size, with the card's answer (structure.ts sizeRule). Only the structure lens gets it. The severity
+ * is set by the server from the card's note, so a seat cannot choose it.
+ */
+function lensSection(lens: Lens, sizeAccepted: boolean): string {
   return `
 
 ## Your lens: ${lens}
 
 You are a specialist seat. Steps 1 to 7 above still apply in full, the search of step 2 included: the lens says where to look hardest, not what to skip. The repository rules (step 3 and the "Repository rules" section) outrank this lens: a lens item that a rule contradicts is not a finding. Report only findings in this area; other seats cover the rest.
 
-${LENS_TEXT[lens]}
+${LENS_TEXT[lens]}${lens === 'structure' ? `\n\n${sizeRule(sizeAccepted)}` : ''}
 
 Silence is the normal answer: most changes have nothing wrong in this area, and an empty findings list is then the right answer. A finding needs a concrete failure path: the input or event, the steps through the code you read, and the wrong result. A theoretical risk without that path is not a finding.`;
 }
@@ -712,6 +734,8 @@ type ReviewPromptInput = {
   previous?: PreviousFinding[];
   /** A lens seat: its checklist follows the shared steps. */
   lens?: Lens | null;
+  /** The structure lens: the card of the job notes that a large change is accepted (structure.ts cardAcceptsLargePr). */
+  sizeAccepted?: boolean;
   /** The design lens: the design of the card the job was started from (designForReview), as data. */
   design?: string | null;
 };
@@ -754,7 +778,7 @@ Work through these steps in order. The diff is only the starting point: most rea
 
 Generated \`*.po\` translation catalogs are left out of the diff on purpose. Do not Read, Grep or Glob them, and do not report a missing translation: search the source that uses the string instead.
 
-Do not report problems the diff did not touch or cause, style, naming or taste, or anything you did not read.${o.lens ? lensSection(o.lens) : ''}
+Do not report problems the diff did not touch or cause, style, naming or taste, or anything you did not read.${o.lens ? lensSection(o.lens, o.sizeAccepted === true) : ''}
 
 ## Findings
 
@@ -830,7 +854,7 @@ export async function requestCodeReview(ctx: Ctx, agent: Agent, input: RequestIn
     if (expectMergeBase && !BASE_BRANCH.test(baseBranch)) throw invalid(`This job's base branch ${JSON.stringify(baseBranch.slice(0, 60))} cannot be used to check the merge base. Ask Staff to fix the job's base branch.`);
     if (previous) {
       if (input.baseSha !== ws.lastHead) throw invalid(`Round ${ws.rounds + 1} reviews only the fix delta: base_sha must be ${ws.lastHead}, the head of the previous round.`);
-      const open = (await query<{ id: string; severity: string; triage: string | null; shadow: number }>(conn, `SELECT id, severity, triage, shadow FROM code_review_findings WHERE review_id = ?`, [previous.id])).filter((f) => blocks(f) && f.triage !== 'valid');
+      const open = (await query<{ id: string; severity: string; triage: string | null; shadow: number; structure: number; accepted_by: string | null }>(conn, `SELECT id, severity, triage, shadow, structure, accepted_by FROM code_review_findings WHERE review_id = ?`, [previous.id])).filter((f) => blocks(f) && f.triage !== 'valid');
       if (open.length) {
         throw conflict(`Answer the blocking findings of review ${previous.id} first (answer_finding): valid if you fixed them in this delta, invalid with a reason if they are wrong. Unanswered: ${open.map((f) => f.id).join(', ')}.`);
       }
@@ -930,7 +954,7 @@ function modelsOf(det: Detected): Partial<Record<RuntimeId, string[]>> {
  * the same list.
  */
 async function findingsToAnswer(conn: Conn, previousReviewId: string) {
-  const rows = await query<{ id: string; severity: string; title: string; body: string; sites: unknown; triage: string | null; shadow: number }>(conn, `SELECT id, severity, title, body, sites, triage, shadow FROM code_review_findings WHERE review_id = ? ORDER BY severity, reviewer_count DESC, id`, [previousReviewId]);
+  const rows = await query<{ id: string; severity: string; title: string; body: string; sites: unknown; triage: string | null; shadow: number; structure: number; accepted_by: string | null }>(conn, `SELECT id, severity, title, body, sites, triage, shadow, structure, accepted_by FROM code_review_findings WHERE review_id = ? ORDER BY severity, reviewer_count DESC, id`, [previousReviewId]);
   return rows.filter((f) => blocks(f));
 }
 
@@ -973,6 +997,8 @@ export async function codeReviewLaunch(conn: Conn, ctx: Ctx, l: Row) {
     expect_ancestor: Number(review.expect_ancestor) === 1,
     // Round 2 and later with findings to answer: the reviewer's answer may carry a `resolved` list (the runner picks the matching schema).
     answers_resolved: previous.length > 0,
+    // The structure lens: the runner appends the repository's limits and the size of the change to its stdin (scripts/runner.ts).
+    lens: lensOf(run.lens),
     prompt: buildReviewPrompt({
       seat: run.seat as string,
       runtime: l.runtime === 'claude-code' ? 'claude-code' : 'codex',
@@ -981,6 +1007,7 @@ export async function codeReviewLaunch(conn: Conn, ctx: Ctx, l: Row) {
       previous,
       lens: lensOf(run.lens),
       design: lensOf(run.lens) === 'design' ? await designForReview(conn, String(review.job_id)) : null,
+      sizeAccepted: lensOf(run.lens) === 'structure' ? cardAcceptsLargePr(await cardNoteForReview(conn, String(review.job_id))) : false,
     }),
   };
 }
@@ -1151,7 +1178,7 @@ async function finalizeIfDone(conn: Conn, ctx: Ctx, reviewId: string) {
   const runs = await query(conn, `SELECT * FROM code_review_runs WHERE review_id = ? ORDER BY ${SEAT_ORDER}`, [reviewId]);
   if (runs.some((r) => ['queued', 'running'].includes(r.status))) return;
   const all: SeatFinding[] = [];
-  for (const r of runs) if (r.status === 'done') (parseJson<RawFinding[]>(r.findings_json) ?? []).forEach((f, index) => all.push({ ...f, seat: r.seat, run_id: r.id, index, shadow: !!Number(r.shadow) }));
+  for (const r of runs) if (r.status === 'done') (parseJson<RawFinding[]>(r.findings_json) ?? []).forEach((f, index) => all.push({ ...f, seat: r.seat, run_id: r.id, index, shadow: !!Number(r.shadow), structure: lensOf(r.lens) === 'structure' }));
   const merged = mergeFindings(all);
   const failed = runs.filter((r) => r.status !== 'done' && !Number(r.shadow));
   const blockingDone = runs.some((r) => r.status === 'done' && !Number(r.shadow));
@@ -1161,7 +1188,7 @@ async function finalizeIfDone(conn: Conn, ctx: Ctx, reviewId: string) {
   const ranges = unionRanges(deltas.map((d) => parseJson<FileRanges[]>(d.ranges)).filter((r): r is FileRanges[] => !!r));
   for (const f of merged) {
     const out = later ? outsideDelta(f.sites, ranges) : null;
-    await exec(conn, `INSERT INTO code_review_findings (id, review_id, severity, title, body, sites, reviewers, reviewer_count, outside_delta, sources, omitted_sites, shadow) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [newId('fnd'), reviewId, f.severity, f.title, f.body, json(f.sites), json(f.reviewers), f.reviewer_count, out === null ? null : out ? 1 : 0, json(f.sources), f.omitted_sites, f.shadow ? 1 : 0]);
+    await exec(conn, `INSERT INTO code_review_findings (id, review_id, severity, title, body, sites, reviewers, reviewer_count, outside_delta, sources, omitted_sites, shadow, structure) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, [newId('fnd'), reviewId, f.severity, f.title, f.body, json(f.sites), json(f.reviewers), f.reviewer_count, out === null ? null : out ? 1 : 0, json(f.sources), f.omitted_sites, f.shadow ? 1 : 0, f.structure ? 1 : 0]);
   }
   // Every finding the round asked about gets an entry, answered or not, from the seats that finished, in the panel's seat
   // order, so the stored lists do not depend on which seat reported first.
@@ -1228,7 +1255,7 @@ export async function reviewView(conn: Conn, review: Row) {
   const rulesOf = new Map(deltaRows.map((d) => [d.run_id as string, parseRulesSummary(parseJson(d.rules))]));
   const summary = parseJson<{ dropped?: unknown[]; same_family?: boolean; rejected?: number }>(review.summary) ?? {};
   const families = [...new Set(runs.map((r) => r.family as string))];
-  const stand = findings.filter((f) => blocks({ severity: f.severity, triage: f.triage, shadow: f.shadow }));
+  const stand = findings.filter((f) => blocks({ severity: f.severity, triage: f.triage, shadow: f.shadow, structure: f.structure, accepted_by: f.accepted_by }));
   const seatOf = new Map(runs.map((r) => [r.seat as string, r]));
   // Each seat's own reports, as the parser kept them: the provenance of a merged finding points into these.
   const raw = new Map(runs.map((r) => [r.id as string, parseJson<RawFinding[] | null>(r.findings_json) ?? []]));
@@ -1295,6 +1322,11 @@ export async function reviewView(conn: Conn, review: Row) {
       omitted_sites: Number(f.omitted_sites ?? 0),
       // Only shadow seats reported it: shown, never blocking, an answer is optional and changes nothing.
       shadow: !!Number(f.shadow ?? 0),
+      // A structure finding: a debatable answer stands until the Client accepts it (accepted_by, accepted_at, accepted_reason). null when not accepted.
+      structure: !!Number(f.structure ?? 0),
+      accepted_by: (f.accepted_by as string | null) ?? null,
+      accepted_at: (f.accepted_at as Date | null) ?? null,
+      accepted_reason: (f.accepted_reason as string | null) ?? null,
       // Each report the finding was merged from, with its own text and sites. Empty for findings stored before provenance.
       sources: (parseJson<FindingSource[] | null>(f.sources) ?? []).map((src) => {
         const own = src.run_id !== null && src.index !== null ? raw.get(src.run_id)?.[src.index] : undefined;
@@ -1347,12 +1379,41 @@ export async function answerFinding(ctx: Ctx, agent: Agent, input: { reviewId: s
     if (later) throw conflict(`Review ${later.id} was requested after ${review.id}, so ${review.id} can no longer be answered. Answer the findings of a review before you ask for the next round.`);
     const f = await queryOne(conn, `SELECT * FROM code_review_findings WHERE id = ? AND review_id = ?`, [input.findingId, review.id]);
     if (!f) throw notFound('Finding');
-    await exec(conn, `UPDATE code_review_findings SET triage = ?, triage_reason = ?, triaged_by = ?, triaged_at = ? WHERE id = ?`, [input.triage, reason, agent.id, ctx.clock.now(), f.id]);
+    // A new answer drops an earlier acceptance: the Client accepted the old answer, not this one.
+    await exec(conn, `UPDATE code_review_findings SET triage = ?, triage_reason = ?, triaged_by = ?, triaged_at = ?, accepted_by = NULL, accepted_at = NULL, accepted_reason = NULL WHERE id = ?`, [input.triage, reason, agent.id, ctx.clock.now(), f.id]);
     // A shadow finding may be answered too; the answer is stored and never changes the verdict (blocks ignores it).
-    const all = await query<{ id: string; severity: string; triage: string | null; shadow: number }>(conn, `SELECT id, severity, triage, shadow FROM code_review_findings WHERE review_id = ?`, [review.id]);
+    const all = await query<{ id: string; severity: string; triage: string | null; shadow: number; structure: number; accepted_by: string | null }>(conn, `SELECT id, severity, triage, shadow, structure, accepted_by FROM code_review_findings WHERE review_id = ?`, [review.id]);
     const verdict = verdictOf(all);
     await exec(conn, `UPDATE code_reviews SET verdict = ? WHERE id = ?`, [verdict, review.id]);
     return { finding_id: f.id as string, triage: input.triage, verdict, blocking: all.filter(blocks).map((x) => x.id as string) };
+  });
+}
+
+/**
+ * The Client accepts (or takes back) a structure finding the Senior answered debatable. Only that answer needs the Client: a
+ * debatable structure P2 stands until this is recorded (blocks). Same guards as answerFinding: the review is done and no later
+ * review exists, so a verdict cannot change under a round that already counted it. Client session only (the route in server.ts).
+ */
+export async function acceptStructureFinding(ctx: Ctx, input: { findingId: string; accept: boolean; reason?: string }) {
+  const reason = (input.reason ?? '').trim();
+  if (input.accept && (reason.length < 5 || reason.length > 2000)) throw invalid('Give the reason for accepting it, 5 to 2000 characters.');
+  if (reason) assertNoSecrets(reason);
+  return tx(ctx, async (conn) => {
+    const f = await queryOne(conn, `SELECT * FROM code_review_findings WHERE id = ? FOR UPDATE`, [input.findingId]);
+    if (!f) throw notFound('Finding');
+    const review = await queryOne(conn, `SELECT * FROM code_reviews WHERE id = ? FOR UPDATE`, [f.review_id]);
+    if (review?.status !== 'done') throw conflict(`Review ${f.review_id} is ${review?.status}; findings can be accepted once it is done.`);
+    const later = await queryOne(conn, `SELECT id FROM code_reviews WHERE job_id = ? AND (created_at > ? OR (created_at = ? AND seq > ?)) AND status <> 'failed' LIMIT 1`, [review.job_id, review.created_at, review.created_at, review.seq]);
+    if (later) throw conflict(`Review ${later.id} was requested after ${review.id}, so its findings can no longer be accepted.`);
+    if (!Number(f.structure)) throw invalid('Only a structure finding is accepted here. Other findings are answered by the Senior.');
+    if (f.triage !== 'debatable') throw conflict(`The Senior has not answered this structure finding as debatable (it is ${f.triage ?? 'unanswered'}), so there is nothing to accept.`);
+    const now = ctx.clock.now();
+    if (input.accept) await exec(conn, `UPDATE code_review_findings SET accepted_by = 'client', accepted_at = ?, accepted_reason = ? WHERE id = ?`, [now, reason, f.id]);
+    else await exec(conn, `UPDATE code_review_findings SET accepted_by = NULL, accepted_at = NULL, accepted_reason = NULL WHERE id = ?`, [f.id]);
+    const all = await query<{ id: string; severity: string; triage: string | null; shadow: number; structure: number; accepted_by: string | null }>(conn, `SELECT id, severity, triage, shadow, structure, accepted_by FROM code_review_findings WHERE review_id = ?`, [review.id]);
+    const verdict = verdictOf(all);
+    await exec(conn, `UPDATE code_reviews SET verdict = ? WHERE id = ?`, [verdict, review.id]);
+    return { finding_id: f.id as string, accepted: input.accept, verdict, blocking: all.filter(blocks).map((x) => x.id as string) };
   });
 }
 

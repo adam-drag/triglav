@@ -16,8 +16,9 @@ test('the Models page edits the review panel from the runner lists, saves it, re
     const box = page.getByTestId('review-panel');
     await expect(box).toHaveAttribute('data-default', 'true');
     await expect(box.getByTestId('review-panel-state')).toHaveText('This is the default panel.');
-    // The default panel: the strong seat on Codex, one cheap seat on Claude, the contracts, integrity and design lenses on Haiku in shadow mode.
-    await expect(box.getByTestId('review-panel-seat')).toHaveCount(5);
+    // The default panel: the strong seat on Codex, one cheap seat on Claude, the contracts, integrity and design lenses on Haiku in shadow mode,
+    // and the structure lens on Sonnet, which blocks.
+    await expect(box.getByTestId('review-panel-seat')).toHaveCount(6);
     await expect(box.getByLabel('lens seat 1 lens')).toHaveValue('contracts');
     await expect(box.getByLabel('lens seat 2 lens')).toHaveValue('integrity');
     await expect(box.getByLabel('lens seat 1 model')).toHaveValue('claude-haiku-5-5');
@@ -25,6 +26,8 @@ test('the Models page edits the review panel from the runner lists, saves it, re
     await expect(box.getByLabel('lens seat 2 shadow')).toBeChecked();
     await expect(box.getByLabel('lens seat 3 lens')).toHaveValue('design');
     await expect(box.getByLabel('lens seat 3 shadow')).toBeChecked();
+    await expect(box.getByLabel('lens seat 4 lens')).toHaveValue('structure');
+    await expect(box.getByLabel('lens seat 4 shadow')).not.toBeChecked();
     await expect(box.getByLabel('strong seat model')).toHaveValue('gpt-6.1-sol');
     await expect(box.getByLabel('cheap seat 1 runtime')).toHaveValue('claude-code');
     // Models and efforts are the CLI's own lists.
@@ -99,15 +102,15 @@ test('the Models page repeats the strong seat, names the members, and stops at s
     const box = page.getByTestId('review-panel');
     await expect(box.getByLabel('strong seat count')).toHaveValue('1');
     await expect(box.getByTestId('review-panel-members')).toContainText('The strong seat runs once.');
-    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 5 of at most 6 seats.');
-    // The design lens goes first, so this scenario keeps the four-seat panel it was written for.
+    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 6 of at most 6 seats.');
+    // The design lens goes first, so this scenario keeps the five-seat panel it was written for.
     await box.getByRole('button', { name: 'remove lens seat 3' }).click();
-    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 4 of at most 6 seats.');
+    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 5 of at most 6 seats.');
 
     // Two members: the names are strong and strong-2, and the panel on the server has the count.
     await box.getByLabel('strong seat count').selectOption('2');
     await expect(box.getByTestId('review-panel-members')).toContainText('The strong seat runs 2 times, as strong, strong-2.');
-    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 5 of at most 6 seats.');
+    await expect(box.getByTestId('review-panel-members')).toContainText('The panel starts 6 of at most 6 seats.');
     await box.getByRole('button', { name: 'Save panel' }).click();
     await expect(box).toHaveAttribute('data-default', 'false');
     const saved = await panel();

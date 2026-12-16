@@ -21,7 +21,8 @@ import { DEFAULT_ORCH_URL, loopbackBase, loopbackFetch } from './loopback.ts';
 import { OperatorChats } from './operator.ts';
 import { cleanStalePrivateDirs, type PrivateFile, removeAllPrivateFiles, writePrivateFile } from './private-file.ts';
 import { repositoryRules } from './review-rules.ts';
-import { baseChecks, claudeReviewArgs, codexKeepLine, codexReviewArgs, diffForSeat, reviewSchemaJson, reviewerReport, reviewPrompt, runReviewer, SHA, worktreeDiff } from './code-review-run.ts';
+import { baseChecks, claudeReviewArgs, codexKeepLine, codexReviewArgs, diffForSeat, handWrittenSizeOf, reviewSchemaJson, reviewerReport, reviewPrompt, runReviewer, SHA, structureLimitsAt, worktreeDiff } from './code-review-run.ts';
+import { structureSection } from '../src/structure.ts';
 import { claudeResearchArgs, codexMcpDisableArgs, exitTail, LOG_MAX, logLine, RESEARCH_KILL_MS, researchMcpConfig } from './research-run.ts';
 import { personaFolder, type ResearchTree, prepareTrees, studyBlock, sweepTrees } from './research-trees.ts';
 import { claudeStaffArgs, documentStaffSettings, reportsFolderNote } from '../src/claude-args.ts';
@@ -99,7 +100,7 @@ const MODEL = SAFE_MODEL;
 const EFFORT = /^[a-z]{1,20}$/;
 const LOGS = join(HOME, '.local', 'state', 'triglav');
 
-type Launch = { id: string; kind: string; pr_number?: number; repo_slug?: string; sha?: string; path?: string; base_sha?: string; head_sha?: string; base_branch?: string | null; expect_merge_base?: boolean; expect_ancestor?: boolean; answers_resolved?: boolean; seat?: string; runtime: string; session_id?: string; request_id?: string; cwd: string; prompt: string; model?: string | null; effort?: string | null; role?: string | null; access?: string | null; web?: boolean | null; report_key?: string | null; check?: string; workflow?: string; base?: string; job?: string; step?: string | null; merge_sha?: string; same_repo?: boolean; persona?: string | null; trees?: ResearchTree[] };
+type Launch = { id: string; kind: string; pr_number?: number; repo_slug?: string; sha?: string; path?: string; base_sha?: string; head_sha?: string; base_branch?: string | null; expect_merge_base?: boolean; expect_ancestor?: boolean; answers_resolved?: boolean; seat?: string; lens?: string | null; runtime: string; session_id?: string; request_id?: string; cwd: string; prompt: string; model?: string | null; effort?: string | null; role?: string | null; access?: string | null; web?: boolean | null; report_key?: string | null; check?: string; workflow?: string; base?: string; job?: string; step?: string | null; merge_sha?: string; same_repo?: boolean; persona?: string | null; trees?: ResearchTree[] };
 
 function resume(l: Launch): Promise<string> {
   // A new Staff for a job request: the command and the prompt are built in staff-start.ts from the validated request id.
@@ -608,7 +609,18 @@ async function codeReviewRun(l: Launch, cwd: string): Promise<string> {
   if (l.base_branch !== undefined && l.base_branch !== null && typeof l.base_branch !== 'string') throw new Error('bad base branch');
   const rules = await repositoryRules({ cwd, head: l.head_sha!, base: l.base_sha!, branch: l.base_branch ?? null, env });
   if (rules.skipped.length) console.log(new Date().toISOString(), 'code review run', l.id, 'rules from', rules.summary.source, rules.skipped.join('; '));
-  const stdin = reviewPrompt(l.prompt, l.base_sha!, l.head_sha!, diffForSeat(diff, l.seat, l.head_sha!), rules.section);
+  // The structure seat also gets the repository's limits and the size of the whole change, both read at the rules commit (structure.ts).
+  let structure: string | null = null;
+  if (l.lens === 'structure') {
+    const limits = await structureLimitsAt({ cwd, commit: rules.summary.commit, env });
+    const size = await handWrittenSizeOf({ cwd, base: rules.summary.commit, head: l.head_sha!, env }).catch((e: Error) => {
+      console.log(new Date().toISOString(), 'code review run', l.id, 'could not count the size:', e.message.split('\n')[0]);
+      return null;
+    });
+    structure = structureSection({ settings: limits.settings, note: limits.note, commit: rules.summary.commit, size });
+  }
+  const data = [rules.section, structure].filter((s): s is string => !!s).join('\n\n') || null;
+  const stdin = reviewPrompt(l.prompt, l.base_sha!, l.head_sha!, diffForSeat(diff, l.seat, l.head_sha!), data);
   let cmd: string;
   let args: string[];
   let childEnv: Record<string, string> = {};

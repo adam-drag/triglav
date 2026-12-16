@@ -68,8 +68,10 @@ function findingLine(f: Finding): string {
   const sites = f.sites.slice(0, SITES_SHOWN).map((x) => codeSpan(`${x.file}:${x.line}`));
   const more = f.sites.length > SITES_SHOWN ? ` and ${f.sites.length - SITES_SHOWN} more` : '';
   const triage = f.triage ? `${codeSpan(f.triage)}${f.triage_reason ? ` ${codeSpan(f.triage_reason)}` : ''}` : 'none';
+  // A structure finding the Senior called debatable stands until the Client accepts it: the comment says which of the two it is.
+  const accepted = f.structure && f.triage === 'debatable' ? (f.accepted_by ? '. Accepted by the Client' : '. Waiting for the Client to accept it') : '';
   const shadow = f.shadow ? 'Shadow, never blocks: ' : '';
-  return `- ${shadow}${codeSpan(f.severity)} ${codeSpan(f.title)} (${countOf(f.reviewer_count, 'seat')}) at ${sites.join(', ') || '`-`'}${more}. Triage: ${triage}`;
+  return `- ${shadow}${codeSpan(f.severity)} ${codeSpan(f.title)} (${countOf(f.reviewer_count, 'seat')}) at ${sites.join(', ') || '`-`'}${more}. Triage: ${triage}${accepted}`;
 }
 
 /** Counts per severity of the findings that can block; shadow findings (only shadow seats reported them) are counted apart. */

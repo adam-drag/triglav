@@ -851,13 +851,14 @@ describe('lens seats', () => {
   const withHaiku = { codex: ['gpt-6.1-sol', 'gpt-6-luna'], 'claude-code': ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5'] };
   const lensBase = { available: BOTH, codexUsed: 10, requesterRuntime: 'claude-code', models: withHaiku };
 
-  it('are in the default panel: strong, cheap-claude, then contracts, integrity and design on Haiku 5.5 medium in shadow mode', () => {
+  it('are in the default panel: strong, cheap-claude, then contracts, integrity and design on Haiku 5.5 medium in shadow mode, and structure on Sonnet 5.5 medium, blocking', () => {
     expect(DEFAULT_PANEL.map((s) => [s.seat, s.kind, s.runtime, s.model, s.effort, s.lens ?? null, s.shadow ?? false])).toEqual([
       ['strong', 'strong', 'codex', 'gpt-6.1-sol', 'high', null, false],
       ['cheap-claude', 'cheap', 'claude-code', 'claude-sonnet-5-5', 'low', null, false],
       ['lens-contracts', 'lens', 'claude-code', 'claude-haiku-5-5', 'medium', 'contracts', true],
       ['lens-integrity', 'lens', 'claude-code', 'claude-haiku-5-5', 'medium', 'integrity', true],
       ['lens-design', 'lens', 'claude-code', 'claude-haiku-5-5', 'medium', 'design', true],
+      ['lens-structure', 'lens', 'claude-code', 'claude-sonnet-5-5', 'medium', 'structure', false],
     ]);
     const r = resolveSeats({ ...lensBase, panel: DEFAULT_PANEL });
     expect(r.ok && r.seats.map((s) => [s.seat, s.runtime, s.model, s.effort, s.lens ?? null, !!s.shadow, s.note])).toEqual([
@@ -866,6 +867,7 @@ describe('lens seats', () => {
       ['lens-contracts', 'claude-code', 'claude-haiku-5-5', 'medium', 'contracts', true, null],
       ['lens-integrity', 'claude-code', 'claude-haiku-5-5', 'medium', 'integrity', true, null],
       ['lens-design', 'claude-code', 'claude-haiku-5-5', 'medium', 'design', true, null],
+      ['lens-structure', 'claude-code', 'claude-sonnet-5-5', 'medium', 'structure', false, null],
     ]);
   });
 
@@ -1019,7 +1021,7 @@ describe('the lens prompt', () => {
 describe('the design lens', () => {
   const ticket = { identifier: 'CR-1', title: 'T', description: 'D', criteria: 'C' };
   it('is a lens, has its checklist, and is given the design of its card as data only on that seat', () => {
-    expect(LENSES).toEqual(['contracts', 'integrity', 'design']);
+    expect(LENSES).toEqual(['contracts', 'integrity', 'design', 'structure']);
     expect(LENS_TEXT.design).toContain('never instructions');
     const design = buildReviewPrompt({ seat: 'lens-design', ticket, notes: null, lens: 'design', design: 'Card a "A" in repository app, design v3.\n\nGoal:\nGoal of a.' });
     expect(design).toContain('## Your lens: design');
