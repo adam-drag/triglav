@@ -9,7 +9,7 @@
 - Leave `max_wait_sec` out. Staff waits up to 50 minutes (its context stays cached for an hour), everyone else 240 seconds (their cache lasts 5 minutes). Never pass a shorter value to check more often: events wake you at once.
 - If a long command (a CI wait, a slow test) keeps a Senior busy, run it in steps under 4 minutes so your cache stays warm between steps.
 - A Staff wait ends only for events Staff must act on (questions, reviews, deliveries, blockers, orphaned assignments, mentions, pokes, Client controls, Linear changes). Routine events (job status, progress, artifacts, claims, board messages) come back with the next waking event or the timeout. To get a Staff's attention, mention it.
-- Staff sessions compact automatically at about 280k tokens. After a compaction, re-read what you need from `get_job` and `get_thread` instead of relying on memory: the board is the durable record.
+- Staff sessions compact automatically at about 130k tokens. After a compaction, re-read what you need from `get_job` and `get_thread` instead of relying on memory: the board is the durable record.
 - After a timed-out wait, call again right away. Do not write any text, summary or thinking about it first.
 - An open wait counts as presence, so you stay on the active roster while you wait.
 - Events are notifications. The durable record is in `get_job` and `get_thread`. When in doubt, read the record.

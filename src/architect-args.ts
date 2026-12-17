@@ -39,6 +39,13 @@ export function checkoutRefusal(path: string, home: string): string | null {
 }
 
 /**
+ * The Architect's `--settings`: only its compaction window (150k, about 130k effective, chosen by replaying the real
+ * transcripts, see the triglav-models-and-usage skill). It grants no rule and loads no file, so it does not widen what the
+ * Architect may read or run.
+ */
+export const ARCHITECT_CLAUDE_SETTINGS = '{"autoCompactWindow":150000}' as const;
+
+/**
  * The arguments that restrict an Architect, probed on Claude Code 2.1.304 under `-p` stream-json (2026-11-17, see the
  * triglav-initiatives skill):
  * - `--setting-sources ""` loads no settings file: the user's `Read(//home/...)` rules, a repository's allow rules and its
@@ -80,6 +87,8 @@ export function architectArgs(o: { model: string; effort: string; sessionId: str
     o.model,
     '--effort',
     o.effort,
+    '--settings',
+    ARCHITECT_CLAUDE_SETTINGS,
     '--setting-sources',
     '',
     '--permission-mode',

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const ID = 'req_0123456789abcdef';
-const SETTINGS = '{"autoCompactWindow":300000}';
+const SETTINGS = '{"autoCompactWindow":150000}';
 
 describe('start failures the Client can act on', () => {
   const fake = (name: string, body: string) => {
@@ -127,7 +127,7 @@ describe('staff-start argv', () => {
 
   it('has one definition of the Staff settings, imported by the server, the runner and the dashboard', () => {
     const text = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
-    expect(JSON.parse(STAFF_CLAUDE_SETTINGS)).toEqual({ autoCompactWindow: 300000 });
+    expect(JSON.parse(STAFF_CLAUDE_SETTINGS)).toEqual({ autoCompactWindow: 150000 });
     expect(text('../src/staff-settings.ts')).not.toMatch(/^\s*import\b|process\.env/m);
     const rel = { '../src/telemetry.ts': './staff-settings.ts', '../scripts/runner.ts': '../src/staff-settings.ts', '../web/src/App.tsx': '../../src/staff-settings.ts' };
     for (const [file, from] of Object.entries(rel)) {
@@ -161,7 +161,7 @@ describe('staff-start argv', () => {
 });
 
 describe('the Staff of a research job', () => {
-  const doc = { mcpConfig: '/tmp/triglav-run-x/staff-mcp.json', reportsDir: '/home/u/.local/state/triglav/reports/' + ID, repoDir: '/home/u/repo', settings: '{"autoCompactWindow":300000,"hooks":{}}' };
+  const doc = { mcpConfig: '/tmp/triglav-run-x/staff-mcp.json', reportsDir: '/home/u/.local/state/triglav/reports/' + ID, repoDir: '/home/u/repo', settings: '{"autoCompactWindow":150000,"hooks":{}}' };
 
   it('starts read-only, with the document prompt after --, which the variadic flags cannot swallow', () => {
     const args = staffStartArgs({ request_id: ID, model: 'm1', effort: 'low', access: 'document', web: true }, SETTINGS, doc);

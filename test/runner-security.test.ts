@@ -143,7 +143,7 @@ describe('the host runner', () => {
       env: { PATH: `${bins}:${process.env.PATH}`, HOME: home, DUMP_DIR: dumps, CFG_DIR: cfgs, FAKE_MCP_PORT: new URL(orch.url).port, ANTHROPIC_API_KEY: 'keep-me', GITHUB_TOKEN: 'gh-token-value', ORCH_URL: orch.url, ORCH_RUNNER_KEY: RUNNER_KEY, ORCH_RUNNER_POLL_MS: '100', ...SECRETS },
       stdio: 'ignore',
     });
-    const wanted = ['--bg --settings', '-p --model', 'exec --skip-git-repo-check -s read-only', 'exec resume', '--bg -n staff-req_0123456789abcdef', '-p --input-format stream-json', '--bg -n staff-req_00000000000000ab', '--bg --settings {"autoCompactWindow":300000,"hooks"', '--bg -n staff-req_00000000000000fe'];
+    const wanted = ['--bg --settings', '-p --model', 'exec --skip-git-repo-check -s read-only', 'exec resume', '--bg -n staff-req_0123456789abcdef', '-p --input-format stream-json', '--bg -n staff-req_00000000000000ab', '--bg --settings {"autoCompactWindow":150000,"hooks"', '--bg -n staff-req_00000000000000fe'];
     const read = () => readdirSync(dumps).map((f) => readFileSync(join(dumps, f), 'utf8'));
     const deadline = Date.now() + 20_000;
     while (!wanted.every((w) => read().some((d) => d.startsWith(`ARGS: ${w}`))) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 200));
@@ -189,7 +189,7 @@ describe('the host runner', () => {
     const docResume = all.find((d) => d.startsWith('ARGS: --bg --settings') && d.includes('--resume 2c85d8aa'))!.split('\n')[0]!;
     const docSwitch = all.find((d) => d.startsWith('ARGS: --bg --settings') && d.includes('--resume 3d85d8aa'))!.split('\n')[0]!;
     // Triglav's own Stop hook replaces the user's, which is not loaded.
-    const settings = `--settings {"autoCompactWindow":300000,"hooks":{"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"'${join(REPO, 'scripts', 'stop-hook.sh')}'","timeout":10}]}]}}`;
+    const settings = `--settings {"autoCompactWindow":150000,"hooks":{"Stop":[{"matcher":"*","hooks":[{"type":"command","command":"'${join(REPO, 'scripts', 'stop-hook.sh')}'","timeout":10}]}]}}`;
     for (const args of [docStart, docResume, docSwitch]) {
       expect(args).toContain(settings);
       // `$*` joins the empty --setting-sources value with two spaces.

@@ -167,8 +167,8 @@ Use a Codex CLI recent enough for the model you choose. An older package can ref
 
 | Launch | Started from | Command |
 | --- | --- | --- |
-| Resume a stopped Staff | Client decisions page, Resume | `claude --bg --settings '{"autoCompactWindow":300000}' --resume <session> <prompt>` |
-| Start Staff on a new job | New job page | `claude --bg -n staff-<request> --settings '{"autoCompactWindow":300000}' --model <staff model> --effort <staff effort> 'Call get_guide with role staff and follow it. Start job request <request>.'` |
+| Resume a stopped Staff | Client decisions page, Resume | `claude --bg --settings '{"autoCompactWindow":150000}' --resume <session> <prompt>` |
+| Start Staff on a new job | New job page | `claude --bg -n staff-<request> --settings '{"autoCompactWindow":150000}' --model <staff model> --effort <staff effort> 'Call get_guide with role staff and follow it. Start job request <request>.'` |
 | Researcher run | Triglav, when a persona's inbox has work | `codex exec -s read-only -c mcp_servers.<name>.enabled=false ...`, or `claude -p --permission-mode dontAsk --tools Read,Grep,Glob --allowedTools <read and Triglav tools> --strict-mcp-config --mcp-config <file> --output-format stream-json --verbose`; stopped after 14 minutes |
 | Operator chat | Operator page | `claude -p --input-format stream-json --output-format stream-json --permission-mode dontAsk --tools Read,Grep,Glob --allowedTools <read-only tools> --strict-mcp-config --mcp-config <file>` |
 

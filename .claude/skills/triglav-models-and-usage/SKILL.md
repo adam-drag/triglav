@@ -5,7 +5,7 @@ description: How Triglav picks a runtime, model and effort per role, detects the
 
 # Models, runtimes and usage
 
-Verified against the code on 2026-12-15 (the Architect's token cost levers); before that on 2026-11-17 (the architect role); before that on 2026-11-12 (facts moved from AGENTS.md, STAFF_CLAUDE_SETTINGS module); before that on 2026-10-15. If you find this out of date, fix it in the same PR.
+Verified against the code on 2026-12-18 (the compaction window sweep, below); on 2026-12-15 (the Architect's token cost levers); before that on 2026-11-17 (the architect role); before that on 2026-11-12 (facts moved from AGENTS.md, STAFF_CLAUDE_SETTINGS module); before that on 2026-10-15. If you find this out of date, fix it in the same PR.
 
 ## Role models
 
@@ -40,11 +40,23 @@ Rename applies at once. Model/effort: needs both values; Seniors and reviewers c
 Every return of a wait is a model turn that re-reads the whole context (300k to 700k tokens for Staff). Levers in the code:
 - `STAFF_WAKE_TYPES` (`src/events.ts`): Staff wakes only for events it must act on.
 - Waits: Staff 3000 s (one-hour prompt cache, MCP timeout 3500000 ms honoured by Claude Code, Codex `tool_timeout_sec` 330), Seniors 240 s (five-minute cache). `POLICY.waitDefaultSec`, `staffWaitSec`, `waitMaxSec` in `src/context.ts`.
-- Staff compaction: `STAFF_CLAUDE_SETTINGS = {"autoCompactWindow":300000}` (effective window 280000; the default for Opus is 980000, so Staff never compacted). One definition, `src/staff-settings.ts`, imported by `src/telemetry.ts`, `scripts/runner.ts` and `web/src/App.tsx`.
-- Architect (measured on ideal-run-rate-2, 2026-12-03 to 12-15: 843 calls, median context 211k, compacting at about 365k on the default window; reads about 51% of the cost, cold one-hour cache rewrites after a gap of more than an hour about 26%): idle compaction before the cache expires, `unchanged` answers to repeated reads, trimmed replies, and confirmed results held for the next message. See `triglav-initiatives`, Token cost. Its compaction window is the default (no `autoCompactWindow`).
+- Staff compaction: `STAFF_CLAUDE_SETTINGS = {"autoCompactWindow":150000}` (effective window 130000; the window minus 20k, and the default for Opus is 980000, so an unset Staff never compacted). One definition, `src/staff-settings.ts`, imported by `src/telemetry.ts`, `scripts/runner.ts` and `web/src/App.tsx`. Seniors are subagents of Staff and inherit it: their transcripts compacted at about 265k under the old 300000 setting.
+- Architect (measured on ideal-run-rate-2, 2026-12-03 to 12-15: 843 calls, median context 211k, compacting at about 365k on the default window; reads about 51% of the cost, cold one-hour cache rewrites after a gap of more than an hour about 26%): idle compaction before the cache expires, `unchanged` answers to repeated reads, trimmed replies, and confirmed results held for the next message. See `triglav-initiatives`, Token cost. Its compaction window is `ARCHITECT_CLAUDE_SETTINGS = {"autoCompactWindow":150000}` (`src/architect-args.ts`, passed as `--settings`; it loads no file and grants no rule).
 - Researchers run on demand with a notebook (see `triglav-research`).
 - Staff writes its prompt cache at the one-hour TTL; subagents at five minutes.
 - Measure before and after a change that affects turns or context size.
+
+## Compaction window sweep (2026-12-18)
+
+Replay of the real transcripts on this machine (`~/.claude/projects`), each call re-priced under a window. Cost is input-equivalent tokens with assumed list-price ratios (cache read 0.1x, one-hour write 2x, output 5x), so compare rows, not absolute numbers. Each compaction is one extra full-context call plus an 8k summary, and the context restarts at 40k. The replay uses the window minus 20k as the trigger (observed). It cannot see quality: the 30 minutes after a compaction are the check to run live.
+
+| Group (transcripts) | 300k (before) | 250k | 200k | 150k | 100k |
+|---|---|---|---|---|---|
+| Staff, main sessions (145 sessions, 7.4k calls) | 0.98 | 0.88 | 0.81 | **0.75** | 0.78 |
+| Senior, subagent transcripts (116 sessions, 7.2k calls) | 1.00 | 0.97 | 0.90 | **0.86** | 0.91 |
+| Architect, ideal-run-rate-2 (1.1k calls) | 0.82 | 0.79 | 0.69 | **0.65** | 0.67 |
+
+Each value is the cost against the 980k no-compaction baseline (the Staff and Senior rows with 300k at 0.98 and 1.00 are the real config, which compacted at about 265k). 150k is the cost minimum in all three: below it, compactions double and their own cost outweighs the smaller reads. The replay script is not in the repository. To repeat it, read each transcript once per agent (main sessions and `subagents/`), dedupe by `message.id`, and re-price each call under the window; then compare compactions per session and rework (refused or reopened answers, calls per message) on the same initiatives after the change.
 
 ## Tests
 

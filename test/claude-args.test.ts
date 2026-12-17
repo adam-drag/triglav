@@ -61,9 +61,9 @@ describe('the Claude access of a Staff', () => {
   });
 
   it('keeps the Staff settings and adds only Triglav\'s Stop hook, quoted for the shell', () => {
-    const settings = JSON.parse(documentStaffSettings('{"autoCompactWindow":300000}', '/home/u/triglav dev/scripts/stop-hook.sh'));
+    const settings = JSON.parse(documentStaffSettings('{"autoCompactWindow":150000}', '/home/u/triglav dev/scripts/stop-hook.sh'));
     expect(settings).toEqual({
-      autoCompactWindow: 300000,
+      autoCompactWindow: 150000,
       hooks: { Stop: [{ matcher: '*', hooks: [{ type: 'command', command: "'/home/u/triglav dev/scripts/stop-hook.sh'", timeout: 10 }] }] },
     });
     expect(() => documentStaffSettings('{}', "/home/u/it's/stop-hook.sh")).toThrow(/Stop hook/);
