@@ -203,7 +203,7 @@ test('the Models page edits a role in flight and the launch commands follow', as
   try {
     await openLive(page, 'models');
     await page.getByPlaceholder('Linear ticket, for example ENG-123').fill('ENG-1');
-    await expect(page.getByTestId('launch-staff')).toContainText(`claude --bg -n 'staff-eng-1' --settings '{"autoCompactWindow":300000}' --model claude-opus-5-5 --effort high`);
+    await expect(page.getByTestId('launch-staff')).toContainText(`claude --bg -n 'staff-eng-1' --settings '{"autoCompactWindow":150000}' --model claude-opus-5-5 --effort high`);
 
     const row = page.locator('[data-testid=role-model][data-role=senior]');
     await expect(row.getByLabel('senior effort')).toHaveValue('high');

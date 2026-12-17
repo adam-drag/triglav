@@ -17,6 +17,7 @@ describe('the Architect process arguments', () => {
     expect(architectArgs(base)).toEqual([
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--model', 'claude-opus-5-5', '--effort', 'high',
+      '--settings', '{"autoCompactWindow":150000}',
       '--setting-sources', '',
       '--permission-mode', 'dontAsk',
       '--no-chrome',
