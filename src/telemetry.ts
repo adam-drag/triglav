@@ -693,6 +693,11 @@ export async function nextLaunch(ctx: Ctx) {
       const plan = await treesOfRun(conn, String(l.run_id));
       return { id: l.id as string, kind: 'research_run', run_id: l.run_id as string, runtime: l.runtime as string, cwd: l.cwd as string, model: l.model, effort: l.effort, prompt: RESEARCH_PROMPT(String(l.ticket)), persona: plan.persona, trees: plan.trees };
     }
+    if (l.kind === 'senior_start') {
+      // The start prompt carries the single-use spawn ticket. It leaves the database with this pickup.
+      await exec(conn, `UPDATE launches SET prompt = NULL WHERE id = ?`, [l.id]);
+      return { id: l.id as string, kind: 'senior_start', run_id: l.run_id as string, runtime: 'fireworks', cwd: l.cwd as string, model: l.model, effort: null, prompt: String(l.prompt) };
+    }
     if (l.kind === 'code_review') {
       // The shas and the instructions travel; the runner builds the command itself. A run whose review ended is dropped.
       return codeReviewLaunch(conn, ctx, l);

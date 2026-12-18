@@ -22,11 +22,11 @@ export const SAFE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 export const RUNTIME_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fireworks: 'Fireworks' };
 
 /** Only Staff start on Fireworks: the runner launches them with the key, and the other roles have no Fireworks start path yet. */
-const FIREWORKS_ROLES = ['staff'];
+const FIREWORKS_ROLES = ['staff', 'senior'];
 
 /** Why `runtime` cannot be saved for `role`, or null when it can. Only Staff run on Fireworks for now. */
 export function fireworksRoleError(role: string, runtime: string): string | null {
-  return runtime === 'fireworks' && !FIREWORKS_ROLES.includes(role) ? `Fireworks models run only for Staff for now. The ${role} role stays on Claude Code or Codex.` : null;
+  return runtime === 'fireworks' && !FIREWORKS_ROLES.includes(role) ? `Fireworks models run only for Staff and Seniors for now. The ${role} role stays on Claude Code or Codex.` : null;
 }
 
 /** A Fireworks Staff whose key or catalog is missing runs on this Claude Code model (Client decision: Sonnet). */

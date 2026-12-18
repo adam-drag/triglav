@@ -479,6 +479,13 @@ export async function createSpawnTicket(ctx: Ctx, agent: Agent, input: { jobId: 
     const configured = await effectiveRoleModel(ctx, conn, input.role);
     // Not a refusal: when the CLI in `model` does not start, the agent starts this one instead (see its guide card).
     const fallback = configured ? otherRuntimeFor(await detectedRuntimes(ctx, conn), configured.runtime, input.role) : null;
+    // A Senior on Fireworks is started by the runner, with the same start prompt, so the Staff does not start it.
+    if (input.role === 'senior' && configured?.runtime === 'fireworks') {
+      await exec(conn, `INSERT INTO launches (id, agent_id, kind, run_id, ticket, prompt, cwd, runtime, model, effort, requested_at) VALUES (?, NULL, 'senior_start', ?, NULL, ?, ?, 'fireworks', ?, NULL, ?)`, [
+        newId('lch'), job.id, prompt, job.repo_path, configured.model, ctx.clock.now(),
+      ]);
+      return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: startHint(configured), fallback: null, started_by_runner: true };
+    }
     return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: configured ? startHint(configured) : null, fallback };
   });
 }
