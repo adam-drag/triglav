@@ -19,7 +19,18 @@ export interface RoleModel {
 // These values end up in shell commands the Client copies, so keep them to plain identifiers.
 export const SAFE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
-export const RUNTIME_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex' };
+export const RUNTIME_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', fireworks: 'Fireworks' };
+
+/** Only Staff start on Fireworks: the runner launches them with the key, and the other roles have no Fireworks start path yet. */
+const FIREWORKS_ROLES = ['staff'];
+
+/** Why `runtime` cannot be saved for `role`, or null when it can. Only Staff run on Fireworks for now. */
+export function fireworksRoleError(role: string, runtime: string): string | null {
+  return runtime === 'fireworks' && !FIREWORKS_ROLES.includes(role) ? `Fireworks models run only for Staff for now. The ${role} role stays on Claude Code or Codex.` : null;
+}
+
+/** A Fireworks Staff whose key or catalog is missing runs on this Claude Code model (Client decision: Sonnet). */
+const FIREWORKS_FALLBACK = { model: 'claude-sonnet-5-5', effort: 'high' };
 
 /** The choice Triglav makes for a role when only one of the two CLIs is on the machine. The Client can still save others. */
 const FALLBACK: Record<string, Record<string, { model: string; effort: string }>> = {
@@ -81,7 +92,9 @@ export async function detectedRuntimes(ctx: Ctx, conn: Conn = ctx.pool): Promise
 export function usableRuntime(det: Detected, wanted: string): string {
   if (!det.known || !(wanted in RUNTIME_LABELS)) return wanted;
   const present = det.runtimes.filter((r) => r.available).map((r) => r.runtime);
-  return present.includes(wanted) || present.length !== 1 ? wanted : present[0];
+  if (present.includes(wanted)) return wanted;
+  if (wanted === 'fireworks' && present.includes('claude-code')) return 'claude-code';
+  return present.length !== 1 ? wanted : present[0];
 }
 
 /** The model and effort to use for a role in `runtime`: Triglav's own choice for that CLI. */
@@ -105,7 +118,7 @@ export type EffectiveRoleModel = RoleModel & { replaces: { runtime: string; mode
 /** What an agent of the role is started with now: the saved setting, or the detected CLI's choice when the saved one is not installed. */
 export function effective(det: Detected, m: RoleModel): EffectiveRoleModel {
   const runtime = usableRuntime(det, m.runtime);
-  const fb = runtime === m.runtime ? null : fallbackFor(runtime, m.role);
+  const fb = runtime === m.runtime ? null : m.runtime === 'fireworks' && runtime === 'claude-code' ? FIREWORKS_FALLBACK : fallbackFor(runtime, m.role);
   if (!fb) return { ...m, replaces: null };
   return { ...m, runtime, model: fb.model, effort: fb.effort, replaces: { runtime: m.runtime, model: m.model, effort: m.effort } };
 }
@@ -170,6 +183,8 @@ export async function updateRoleModel(ctx: Ctx, role: string, input: { runtime: 
     const current = await roleModel(conn, role);
     if (!current) throw notFound(`Role ${role}`);
     if (role === 'architect' && input.runtime !== 'claude-code') throw invalid('The Architect runs on Claude Code only: its read-only restrictions are Claude Code flags.');
+    const refused = fireworksRoleError(role, input.runtime);
+    if (refused) throw invalid(refused);
     checkAgainstCatalog(await detectedRuntimes(ctx, conn), input);
     await exec(conn, `UPDATE role_models SET runtime = ?, model = ?, effort = ?, updated_at = ? WHERE role = ?`, [input.runtime, input.model, input.effort, ctx.clock.now(), role]);
     await emit(conn, ctx, { type: 'role_model.changed', actor: 'client', payload: { role, ...input } });
@@ -185,7 +200,9 @@ export function startHint(m: RoleModel) {
     model: m.model,
     effort: m.effort,
     how:
-      m.runtime === 'claude-code'
+      m.runtime === 'fireworks'
+        ? `Fireworks: start Claude Code with model "${m.model}" through the Fireworks endpoint, with the Fireworks key. No effort is sent.`
+      : m.runtime === 'claude-code'
         ? `Claude Code: start the subagent with model "${family ?? m.model}" and effort "${m.effort}".`
         : m.runtime === 'codex'
           ? `Codex: start the agent with model "${m.model}" and reasoning effort "${m.effort}".`

@@ -385,7 +385,7 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
     // A model id ends up in commands the runner builds, so it must be a plain identifier.
     const model = z.object({ id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/), label: z.string().max(100), efforts: z.array(z.string().regex(/^[a-z]{1,20}$/)).min(1).max(10) });
     const cli = z.object({ version: z.string().max(100), models: z.array(model).max(60) }).nullable();
-    const body = z.object({ 'claude-code': cli, codex: cli }).parse(req.body);
+    const body = z.object({ 'claude-code': cli, codex: cli, fireworks: cli.optional() }).parse(req.body);
     await recordHostRuntimes(ctx, body);
     return { ok: true };
   });
