@@ -456,10 +456,15 @@ const run = (cmd: string, args: string[], cwd: string) =>
     });
   });
 
+/** The runner reads the Fireworks key from its environment or from .env, as it does the ORCH_* keys. */
+function fireworksKey(): string | undefined {
+  return process.env.FIREWORKS_API_KEY ?? envFile().FIREWORKS_API_KEY;
+}
+
 async function startStaff(l: Launch): Promise<string> {
   if (l.runtime === 'codex') return runCodexStaffStart(l, checkedCwd(l.cwd), LOGS);
   if (l.runtime === 'fireworks') {
-    const key = process.env.FIREWORKS_API_KEY;
+    const key = fireworksKey();
     if (!key) throw new Error('FIREWORKS_API_KEY is not set on the runner, so a Fireworks Staff cannot start.');
     const cwd = checkedCwd(l.cwd);
     return withStaffAccess(l, cwd, (doc) => runStaffStart(l, cwd, STAFF_CLAUDE_SETTINGS, { doc, env: fireworksClaudeEnv(process.env, key) }));
@@ -714,7 +719,7 @@ if (process.env.ORCH_RUNNER_CHAT_ONLY) await new Promise(() => {});
 // Tells Triglav which agent CLIs are on this machine, now and every five minutes (it trusts a report for fifteen).
 async function reportRuntimes() {
   try {
-    const found = await detectRuntimes();
+    const found = await detectRuntimes({}, fireworksKey());
     await call('/api/runner/runtimes', found);
     console.log(new Date().toISOString(), 'runtimes:', Object.entries(found).map(([k, v]) => `${k} ${v ? `${v.version} (${v.models.length} models)` : 'missing'}`).join(', '));
   } catch (e) {
