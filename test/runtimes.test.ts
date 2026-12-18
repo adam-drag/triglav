@@ -206,7 +206,8 @@ describe('Fireworks models and the Staff fallback', () => {
 
   it('refuses Fireworks for every role except Staff', () => {
     expect(fireworksRoleError('staff', 'fireworks')).toBeNull();
-    expect(fireworksRoleError('senior', 'fireworks')).toMatch(/only for Staff/);
+    expect(fireworksRoleError('senior', 'fireworks')).toBeNull();
+    expect(fireworksRoleError('reviewer', 'fireworks')).toMatch(/only for Staff and Seniors/);
     expect(fireworksRoleError('senior', 'claude-code')).toBeNull();
   });
 });

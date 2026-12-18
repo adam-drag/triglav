@@ -13,7 +13,7 @@ import { configOf, DEFAULT_PANEL, LENSES, loadPanelConfig, MAX_CHEAP_SEATS, MAX_
  * .claude/skills/triglav-code-review.
  */
 
-// Fireworks is staff-only (see models.ts FIREWORKS_ROLES), so review seats stay on the CLI runtimes.
+// Fireworks is allowed for Staff and Seniors only (see models.ts FIREWORKS_ROLES), so review seats stay on the CLI runtimes.
 const RUNTIMES = ['claude-code', 'codex'];
 
 /** Throws a reason the Client can act on when the panel is not acceptable. The model and effort checks are the ones a role gets. */

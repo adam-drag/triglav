@@ -119,6 +119,7 @@ function resume(l: Launch): Promise<string> {
   if (l.kind === 'pr_queue') return prQueue(l);
   // A cited line of an Architect answer: `git show <sha>:<path>` in the repository, no shell (src/architect-answers.ts).
   if (l.kind === 'quote_check') return quoteCheck(l);
+  if (l.kind === 'senior_start') return seniorStart(l);
   if (l.kind !== 'resume' && l.kind !== 'research_run') return Promise.reject(new Error(`unknown launch kind ${JSON.stringify(l.kind).slice(0, 40)}`));
   // A Claude run works in its persona's folder and needs no repository path; a Codex run still starts in the persona's repository.
   if (l.kind === 'research_run') return researchRun(l, l.runtime === 'codex' ? checkedCwd(l.cwd) : '');
@@ -496,6 +497,28 @@ async function resumeCodex(l: Launch & { session_id: string }, cwd: string): Pro
 }
 
 /** A short research run that handles its inbox items and exits: `codex exec` or `claude -p`, in the persona's runtime (the one installed CLI when only one is). */
+/**
+ * A Senior on Fireworks, started by the runner instead of by Staff. It runs headless with the orchestrator's MCP server only,
+ * and edits files without asking (acceptEdits). Its Bash and other tool permissions are the allow rules in the user's own Claude
+ * Code settings, which a headless run still reads, so a command outside them is refused rather than prompted.
+ */
+async function seniorStart(l: Launch): Promise<string> {
+  if (!l.model || !MODEL.test(l.model)) throw new Error(`bad model ${l.model}`);
+  const key = fireworksKey();
+  if (!key) throw new Error('FIREWORKS_API_KEY is not set on the runner, so a Fireworks Senior cannot start.');
+  const enrollmentKey = process.env.ORCH_ENROLLMENT_KEY ?? envFile().ORCH_ENROLLMENT_KEY;
+  if (!enrollmentKey) throw new Error('ORCH_ENROLLMENT_KEY is not set and not found in .env. A Senior needs it to connect to the orchestrator: see .env.example.');
+  const cwd = checkedCwd(l.cwd);
+  const config = writePrivateFile('senior-mcp.json', researchMcpConfig({ mcpUrl: `${base}/mcp`, key: enrollmentKey }));
+  try {
+    const args = ['-p', '--model', l.model, '--permission-mode', 'acceptEdits', '--mcp-config', config.path, '--strict-mcp-config'];
+    return await watchedRun(l, 'claude', args, cwd, 'senior', { stdin: l.prompt, env: { ...fireworksClaudeEnv(process.env, key), ENABLE_CLAUDEAI_MCP_SERVERS: 'false' }, privateFile: config, stream: true });
+  } catch (e) {
+    config.remove();
+    throw e;
+  }
+}
+
 async function researchRun(l: Launch, cwd: string): Promise<string> {
   if (l.model && !MODEL.test(l.model)) throw new Error(`bad model ${l.model}`);
   if (l.effort && !EFFORT.test(l.effort)) throw new Error(`bad effort ${l.effort}`);
