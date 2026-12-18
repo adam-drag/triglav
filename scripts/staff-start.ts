@@ -25,7 +25,19 @@ export function checkLaunchId(id: unknown): string {
 }
 
 /** `access` and `web` come from the server (nextLaunch); `document` is the read-only Staff of a research job. */
-export type StaffStart = { request_id?: string | null; model?: string | null; effort?: string | null; access?: string | null; web?: boolean | null };
+export type StaffStart = { request_id?: string | null; runtime?: string | null; model?: string | null; effort?: string | null; access?: string | null; web?: boolean | null };
+
+export const FIREWORKS_BASE_URL = 'https://api.fireworks.ai/inference';
+
+/**
+ * The environment of one Claude Code process that runs on Fireworks. It is per process, so the Claude Code settings of the
+ * machine are not changed, and every other Claude process keeps its own account. ANTHROPIC_API_KEY is removed: with it set,
+ * Claude Code would send the Anthropic key to Fireworks.
+ */
+export function fireworksClaudeEnv(env: NodeJS.ProcessEnv, key: string): NodeJS.ProcessEnv {
+  const { ANTHROPIC_API_KEY: _unused, ...rest } = env;
+  return { ...rest, ANTHROPIC_BASE_URL: FIREWORKS_BASE_URL, ANTHROPIC_CUSTOM_HEADERS: `X-Fireworks-Api-Key: ${key}` };
+}
 
 /**
  * What a document Staff runs with, made by the runner: its private MCP config, its reports folder, the repository it reads
@@ -58,6 +70,9 @@ export const staffStartPrompt = (requestId: string) =>
 /** The start prompt for Codex, which names MCP tools differently. Unchanged from before the Claude prompt was reworded. */
 export const codexStaffStartPrompt = (requestId: string) => `Call get_guide with role staff and follow it. Start job request ${requestId}.`;
 
+/** A Fireworks model takes no Claude effort level, so its Staff gets no --effort flag. */
+const effortArgs = (l: StaffStart) => (l.runtime === 'fireworks' ? [] : ['--effort', l.effort!]);
+
 /**
  * Arguments for `claude`. `settings` is the runner's STAFF_CLAUDE_SETTINGS. A document Staff (`access: 'document'`) also
  * gets the restrictions of claudeStaffArgs, its own prompt and `--` before it. Throws on a field that does not match.
@@ -69,9 +84,9 @@ export function staffStartArgs(l: StaffStart, settings: string, doc?: DocumentLa
   if (!l.effort || !EFFORT.test(l.effort)) throw new Error(`bad effort ${JSON.stringify(String(l.effort)).slice(0, 60)}`);
   if (l.access === 'document') {
     if (!doc) throw new Error('a document Staff needs the absolute path of its MCP config');
-    return ['--bg', '-n', `staff-${id}`, '--settings', doc.settings, '--model', l.model, '--effort', l.effort, ...claudeStaffArgs('document', { web: l.web === true, ...doc }), '--', documentStaffStartPrompt(id, doc.reportsDir)];
+    return ['--bg', '-n', `staff-${id}`, '--settings', doc.settings, '--model', l.model, ...effortArgs(l), ...claudeStaffArgs('document', { web: l.web === true, ...doc }), '--', documentStaffStartPrompt(id, doc.reportsDir)];
   }
-  return ['--bg', '-n', `staff-${id}`, '--settings', settings, '--model', l.model, '--effort', l.effort, ...claudeStaffArgs(l.access), staffStartPrompt(id)];
+  return ['--bg', '-n', `staff-${id}`, '--settings', settings, '--model', l.model, ...effortArgs(l), ...claudeStaffArgs(l.access), staffStartPrompt(id)];
 }
 
 /** Codex accepts more effort levels than Claude Code (`codex debug models` lists up to "ultra"); the model list decides which, so this only keeps the value a plain word. */

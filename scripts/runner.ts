@@ -31,7 +31,7 @@ import { callTimeoutMs, deployCompareArgs, deployRunListArgs, deployRunViewArgs,
 import { prQueueArgs, threadsArgs } from '../src/pr-queue-facts.ts';
 import { STAFF_CLAUDE_SETTINGS } from '../src/staff-settings.ts';
 import { detectRuntimes } from './runtimes.ts';
-import { checkLaunchId, type DocumentLaunch, documentMcpConfig, MODEL as SAFE_MODEL, REQUEST_ID, runCodexStaffStart, runStaffStart, staffStartEnv } from './staff-start.ts';
+import { checkLaunchId, type DocumentLaunch, documentMcpConfig, fireworksClaudeEnv, MODEL as SAFE_MODEL, REQUEST_ID, runCodexStaffStart, runStaffStart, staffStartEnv } from './staff-start.ts';
 import { reapWorktree } from './worktree-reap.ts';
 
 // The key goes to this URL, so it must be a loopback one. Checked before anything else.
@@ -458,6 +458,12 @@ const run = (cmd: string, args: string[], cwd: string) =>
 
 async function startStaff(l: Launch): Promise<string> {
   if (l.runtime === 'codex') return runCodexStaffStart(l, checkedCwd(l.cwd), LOGS);
+  if (l.runtime === 'fireworks') {
+    const key = process.env.FIREWORKS_API_KEY;
+    if (!key) throw new Error('FIREWORKS_API_KEY is not set on the runner, so a Fireworks Staff cannot start.');
+    const cwd = checkedCwd(l.cwd);
+    return withStaffAccess(l, cwd, (doc) => runStaffStart(l, cwd, STAFF_CLAUDE_SETTINGS, { doc, env: fireworksClaudeEnv(process.env, key) }));
+  }
   if (l.runtime !== 'claude-code') throw new Error(`unsupported runtime ${l.runtime}`);
   const cwd = checkedCwd(l.cwd);
   return withStaffAccess(l, cwd, (doc) => runStaffStart(l, cwd, STAFF_CLAUDE_SETTINGS, { doc }));

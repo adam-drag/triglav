@@ -5,12 +5,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { authenticate, registerAgent, type Agent } from '../src/agents.ts';
 import { exec } from '../src/db.ts';
 import { createJobRequest } from '../src/job-requests.ts';
-import { effectiveRoleModel, recordHostRuntimes, roleModelsView, updateRoleModel } from '../src/models.ts';
+import { effective, effectiveRoleModel, fireworksRoleError, recordHostRuntimes, roleModelsView, updateRoleModel } from '../src/models.ts';
 import { askQuestion } from '../src/board.ts';
 import { registerJob, updateJob } from '../src/jobs.ts';
 import { createPersona, dispatchResearch, recordCodexBudget } from '../src/research.ts';
 import { nextLaunch } from '../src/telemetry.ts';
-import { claudeModels, codexModels, detectRuntimes } from '../scripts/runtimes.ts';
+import { claudeModels, codexModels, detectRuntimes, fireworksModels } from '../scripts/runtimes.ts';
 import { createTestCtx, issue, TEST_DB_URL } from './helpers.ts';
 
 const CODEX_CATALOG = { models: [
@@ -152,5 +152,61 @@ const both = { 'claude-code': ok('2.1.0 (Claude Code)'), codex: ok('codex-cli 0.
     env.clock.advance(16 * 60);
     expect(await updateRoleModel(env.ctx, 'senior', { runtime: 'codex', model: 'anything', effort: 'x' })).toMatchObject({ model: 'anything' });
     await exec(env.ctx.pool, `UPDATE role_models SET runtime = 'claude-code', model = 'claude-sonnet-5-5', effort = 'high' WHERE role = 'senior'`);
+  });
+});
+
+describe('Fireworks is a runtime the runner reports from Nexus, with its key', () => {
+  it('lists the serverless models that can call tools, once each, with the placeholder effort', () => {
+    expect(
+      fireworksModels({
+        models: [
+          { shortId: 'auto', kind: 'serverless', toolCalling: true, displayName: 'Nexus Auto' },
+          { shortId: 'deepseek-v4p1-flash-1214', kind: 'serverless', toolCalling: true, displayName: 'DeepSeek V4.1 Flash 1214' },
+          { shortId: 'deepseek-v4p1-flash-1214', kind: 'serverless', toolCalling: true, displayName: 'duplicate' },
+          { shortId: 'embed-x', kind: 'serverless', toolCalling: false, displayName: 'No tools' },
+          { shortId: 'dedicated-y', kind: 'dedicated', toolCalling: true, displayName: 'Not serverless' },
+        ],
+      }),
+    ).toEqual([{ id: 'deepseek-v4p1-flash-1214', label: 'DeepSeek V4.1 Flash 1214', efforts: ['high'] }]);
+    expect(fireworksModels(null)).toEqual([]);
+  });
+
+  it('reports Fireworks only with a key and a working Nexus catalog', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'triglav-nexus-'));
+    const nexus = join(dir, 'nexus');
+    writeFileSync(
+      nexus,
+      `#!/usr/bin/env node\nif (process.argv.includes('--version')) { console.log('0.12.9'); process.exit(0); }\nconsole.log(JSON.stringify({ models: [{ shortId: 'glm-flash-latest', kind: 'serverless', toolCalling: true, displayName: 'GLM 5.3 Flash' }] }));\n`,
+    );
+    chmodSync(nexus, 0o755);
+    const bins = { 'claude-code': join(dir, 'no-claude'), codex: join(dir, 'no-codex'), fireworks: nexus };
+    expect((await detectRuntimes(bins, undefined)).fireworks).toBeNull();
+    const withKey = await detectRuntimes(bins, 'fw_test');
+    expect(withKey.fireworks).toEqual({ version: '0.12.9', models: [{ id: 'glm-flash-latest', label: 'GLM 5.3 Flash', efforts: ['high'] }] });
+  });
+});
+
+describe('Fireworks models and the Staff fallback', () => {
+  const det = (fw: boolean, cc: boolean) => ({
+    known: true,
+    reported: true,
+    checked_at: new Date(),
+    runtimes: [
+      { runtime: 'claude-code', label: 'Claude Code', available: cc, version: null, models: [] },
+      { runtime: 'codex', label: 'Codex', available: false, version: null, models: [] },
+      { runtime: 'fireworks', label: 'Fireworks', available: fw, version: null, models: [] },
+    ],
+  });
+  const staff = { role: 'staff', runtime: 'fireworks', model: 'deepseek-v4p1-flash-1214', effort: 'high', updated_at: new Date() };
+
+  it('runs a Fireworks Staff as Sonnet on Claude Code when Fireworks is missing', () => {
+    expect(effective(det(false, true), staff)).toMatchObject({ runtime: 'claude-code', model: 'claude-sonnet-5-5', effort: 'high' });
+    expect(effective(det(true, true), staff)).toMatchObject({ runtime: 'fireworks', model: 'deepseek-v4p1-flash-1214' });
+  });
+
+  it('refuses Fireworks for every role except Staff', () => {
+    expect(fireworksRoleError('staff', 'fireworks')).toBeNull();
+    expect(fireworksRoleError('senior', 'fireworks')).toMatch(/only for Staff/);
+    expect(fireworksRoleError('senior', 'claude-code')).toBeNull();
   });
 });

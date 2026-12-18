@@ -8,7 +8,15 @@ import { staffStartEnv } from './staff-start.ts';
  * the runner could not launch it either. Models come from the CLI's own catalog, so the dashboard never asks for a typed name.
  */
 export const CLIS = { 'claude-code': 'claude', codex: 'codex' } as const;
-export type Runtime = keyof typeof CLIS;
+export type CliRuntime = keyof typeof CLIS;
+/**
+ * Fireworks is not a CLI of its own: it is Claude Code pointed at Fireworks for one process (fireworksClaudeEnv). Triglav
+ * only needs its model list, which Nexus keeps, and a key on the runner's environment.
+ */
+export const FIREWORKS_BIN = 'nexus';
+/** Fireworks models take no effort level, so the one effort offered is a placeholder: the launch sends no --effort. */
+export const FIREWORKS_EFFORT = 'high';
+export type Runtime = CliRuntime | 'fireworks';
 
 export type Model = { id: string; label: string; efforts: string[] };
 export type Found = Record<Runtime, { version: string; models: Model[] } | null>;
@@ -40,6 +48,17 @@ export function claudeModels(initialize: any): Model[] {
     const levels = efforts(m?.supportedEffortLevels);
     if (m?.value === 'default' || typeof id !== 'string' || !levels.length || seen.has(id)) continue;
     seen.set(id, { id, label: String(m.displayName ?? id), efforts: levels });
+  }
+  return [...seen.values()];
+}
+
+/** The chat models `nexus model list --json` lists: serverless, able to call tools (Claude Code needs it), and not the auto router. */
+export function fireworksModels(catalog: any): Model[] {
+  const seen = new Map<string, Model>();
+  for (const m of catalog?.models ?? []) {
+    const id = m?.shortId;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(id) || id === 'auto' || m.kind !== 'serverless' || m.toolCalling !== true || seen.has(id)) continue;
+    seen.set(id, { id, label: String(m.displayName ?? id), efforts: [FIREWORKS_EFFORT] });
   }
   return [...seen.values()];
 }
@@ -92,19 +111,30 @@ const KEEP_MS = 60 * 60_000;
 async function modelsOf(runtime: Runtime, bin: string, ver: string): Promise<Model[]> {
   const hit = cache.get(runtime);
   if (hit && hit.version === ver && Date.now() - hit.at < KEEP_MS) return hit.models;
-  const models = runtime === 'codex' ? codexModels(await run(bin, ['debug', 'models'])) : claudeModels(await askClaude(bin));
+  const models =
+    runtime === 'codex' ? codexModels(await run(bin, ['debug', 'models']))
+    : runtime === 'fireworks' ? fireworksModels(await run(bin, ['model', 'list', '--json']))
+    : claudeModels(await askClaude(bin));
   // An empty answer (the CLI was busy, or too old) is not kept, so the next check asks again.
   if (models.length) cache.set(runtime, { version: ver, at: Date.now(), models });
   return models;
 }
 
-export async function detectRuntimes(bins: Record<Runtime, string> = CLIS): Promise<Found> {
+/**
+ * Fireworks counts as available only when the runner has its key (`FIREWORKS_API_KEY`) and Nexus lists models. Without the
+ * key a Fireworks Staff could not start, so it is reported missing rather than offered.
+ */
+export async function detectRuntimes(override: Partial<Record<Runtime, string>> = {}, fireworksKey: string | undefined = process.env.FIREWORKS_API_KEY): Promise<Found> {
+  const bins: Record<Runtime, string> = { ...CLIS, fireworks: FIREWORKS_BIN, ...override };
   const found = {} as Found;
   await Promise.all(
-    (Object.keys(CLIS) as Runtime[]).map(async (rt) => {
+    (Object.keys(CLIS) as CliRuntime[]).map(async (rt) => {
       const ver = await version(bins[rt]);
       found[rt] = ver === null ? null : { version: ver, models: await modelsOf(rt, bins[rt], ver) };
     }),
   );
+  const fw = fireworksKey ? await version(bins.fireworks) : null;
+  const fwModels = fw === null ? [] : await modelsOf('fireworks', bins.fireworks, fw);
+  found.fireworks = fw === null || !fwModels.length ? null : { version: fw, models: fwModels };
   return found;
 }
