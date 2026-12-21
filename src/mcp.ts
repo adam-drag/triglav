@@ -351,7 +351,7 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   agentTool(
     'report_delivery',
-    'Senior, after the review accepts: report that the Copilot review loop ended clean (copilot_status DONE) or was skipped because the review mode allows it (SKIPPED), and that CI passed on the PR head commit. Anything else (the loop stopped or blocked, CI failing or not run) is a blocker or more work, not a delivery.',
+    'Senior, after the review accepts: report that the Copilot review loop ended clean (copilot_status DONE) or was skipped because the review mode allows it (SKIPPED), and that CI passed on the PR head commit, with every bot review thread on the PR accounted for (bot_threads). Anything else (the loop stopped or blocked, CI failing or not run) is a blocker or more work, not a delivery.',
     {
       assignment_id: z.string(),
       attempt: z.number().int(),
@@ -361,6 +361,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
       copilot_summary: z.string().min(1).describe('Rounds run, findings and your triage, what you fixed. For SKIPPED: why no review ran.'),
       ci_conclusion: z.literal('success').describe('The conclusion of every required check on head_sha.'),
       ci_summary: z.string().min(1).describe('Which checks ran on head_sha and their result, as you saw them, with the run link.'),
+      bot_threads: z
+        .object({
+          total: z.number().int().min(0).describe('Every review thread a bot opened on the PR (Cursor Bugbot, CodeRabbit, Copilot, others), resolved or not. 0 when there are none.'),
+          fixed: z.number().int().min(0).describe('Fixed in a commit on the PR head, with a reply that names the commit.'),
+          resolved_with_reason: z.number().int().min(0).describe('Answered on the thread with the reason the finding is invalid or intended, and resolved.'),
+          escalated: z.number().int().min(0).describe('Sent to the Client through a client_decision blocker, which the Client has answered. Refused while one is still open, and when no such blocker exists.'),
+          summary: z.string().describe('One line per thread: the bot, the finding, and how it ended. Empty only when total is 0.'),
+        })
+        .describe('fixed + resolved_with_reason + escalated must equal total. Refused otherwise.'),
     },
     WRITE,
     (agent, a) =>
@@ -373,6 +382,13 @@ export function buildMcpServer(ctx: Ctx): McpServer {
         copilotSummary: a.copilot_summary,
         ciConclusion: a.ci_conclusion,
         ciSummary: a.ci_summary,
+        botThreads: {
+          total: a.bot_threads.total,
+          fixed: a.bot_threads.fixed,
+          resolvedWithReason: a.bot_threads.resolved_with_reason,
+          escalated: a.bot_threads.escalated,
+          summary: a.bot_threads.summary,
+        },
       }),
   );
 

@@ -23,6 +23,22 @@ function useRoute(): string[] {
 
 type Names = Map<string, { nickname: string; role: string }>;
 
+/** What the Senior reported for the bot review threads of a PR (Bugbot, CodeRabbit, Copilot). Plain text, never markdown. */
+function BotThreadsLine({ raw }: { raw: string }) {
+  let bt: Json | null = null;
+  try {
+    bt = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch {
+    return null;
+  }
+  if (!bt) return null;
+  return (
+    <p data-testid="delivery-bot-threads">
+      <em>Bot review threads:</em> {bt.total} ({bt.fixed} fixed, {bt.resolved_with_reason} answered, {bt.escalated} sent to the Client){bt.summary ? `. ${bt.summary}` : ''}
+    </p>
+  );
+}
+
 function Who({ id, names }: { id: string | null | undefined; names: Names }) {
   if (!id) return <span className="muted">none</span>;
   if (id === 'client') return <span className="who client">Client</span>;
@@ -966,6 +982,7 @@ function JobPage({ id, version, names }: { id: string; version: number; names: N
                   <p>
                     <em>{d.copilot_status === 'SKIPPED' ? 'Copilot review skipped:' : 'Copilot:'}</em> {d.copilot_summary}
                   </p>
+                  {d.bot_threads ? <BotThreadsLine raw={d.bot_threads} /> : null}
                   <p>
                     <em>CI:</em> {d.ci_summary}
                   </p>

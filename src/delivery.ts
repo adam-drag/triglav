@@ -27,12 +27,34 @@ export interface DeliveryReport {
   copilotSummary: string;
   ciConclusion: 'success';
   ciSummary: string;
+  /** Every review thread a bot opened on the PR, each counted once as fixed, answered or escalated. */
+  botThreads: BotThreads;
+}
+
+export interface BotThreads {
+  total: number;
+  /** Fixed in a commit that is on the PR head. */
+  fixed: number;
+  /** Answered with a reason on the thread, and resolved. */
+  resolvedWithReason: number;
+  /** Waiting for a Client decision, through a client_decision blocker. */
+  escalated: number;
+  /** One line per thread: the bot, the finding, and how it ended. Data for the Client and Staff. */
+  summary: string;
 }
 
 export async function reportDelivery(ctx: Ctx, agent: Agent, input: DeliveryReport) {
   const headSha = input.headSha.toLowerCase();
   if (!SHA.test(headSha)) throw invalid('head_sha must be the hex commit id of the PR head.');
-  for (const text of [input.copilotSummary, input.ciSummary]) assertNoSecrets(text);
+  for (const text of [input.copilotSummary, input.ciSummary, input.botThreads.summary]) assertNoSecrets(text);
+  const bt = input.botThreads;
+  for (const n of [bt.total, bt.fixed, bt.resolvedWithReason, bt.escalated]) {
+    if (!Number.isInteger(n) || n < 0) throw invalid('bot_threads counts must be whole numbers, 0 or more.');
+  }
+  if (bt.fixed + bt.resolvedWithReason + bt.escalated !== bt.total) {
+    throw invalid(`bot_threads: fixed (${bt.fixed}) + resolved_with_reason (${bt.resolvedWithReason}) + escalated (${bt.escalated}) must equal total (${bt.total}). Every bot thread ends in exactly one of the three.`);
+  }
+  if (bt.total > 0 && !bt.summary.trim()) throw invalid('bot_threads.summary must list each thread: the bot, the finding, and how it ended.');
   return tx(ctx, async (conn) => {
     const a = await requireAttempt(conn, ctx, agent, input.assignmentId, input.attempt);
     if (a.kind !== 'implement') throw invalid('Only the implementing Senior reports delivery.');
@@ -42,12 +64,18 @@ export async function reportDelivery(ctx: Ctx, agent: Agent, input: DeliveryRepo
     if (input.copilotStatus === 'SKIPPED' && (await reviewMode(conn)) === 'copilot') {
       throw conflict('The Client requires the Copilot review loop. Run it, or raise a blocker if Copilot does not answer: the Client can change the review mode to CI only, and then you report SKIPPED.');
     }
+    // A thread sent to the Client needs its blocker. An open one already stops delivery: the job is blocked.
+    if (bt.escalated > 0) {
+      const raised = await queryOne(conn, `SELECT COUNT(*) AS n FROM blockers WHERE job_id = ? AND kind = 'client_decision'`, [job.id]);
+      if (!Number(raised?.n)) throw conflict('bot_threads.escalated is above 0, but no client_decision blocker exists on this job. Raise one for each thread that needs the Client.');
+    }
     const id = newId('dlv');
+    const botJson = JSON.stringify({ total: bt.total, fixed: bt.fixed, resolved_with_reason: bt.resolvedWithReason, escalated: bt.escalated, summary: bt.summary });
     await exec(
       conn,
-      `INSERT INTO deliveries (id, job_id, assignment_id, attempt_number, reported_by, pr_url, head_sha, copilot_status, copilot_summary, ci_summary, reported_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, job.id, a.id, input.attempt, agent.id, input.prUrl, headSha, input.copilotStatus, input.copilotSummary, input.ciSummary, ctx.clock.now()],
+      `INSERT INTO deliveries (id, job_id, assignment_id, attempt_number, reported_by, pr_url, head_sha, copilot_status, copilot_summary, ci_summary, bot_threads, reported_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, job.id, a.id, input.attempt, agent.id, input.prUrl, headSha, input.copilotStatus, input.copilotSummary, input.ciSummary, botJson, ctx.clock.now()],
     );
     await systemMessage(
       conn,
@@ -55,7 +83,7 @@ export async function reportDelivery(ctx: Ctx, agent: Agent, input: DeliveryRepo
       job.id,
       agent.id,
       'progress',
-      `Delivery reported for ${input.prUrl} at ${headSha}.\nCopilot loop: ${input.copilotStatus === 'SKIPPED' ? 'skipped' : 'clean'}. ${input.copilotSummary}\nCI: ${input.ciConclusion}. ${input.ciSummary}`,
+      `Delivery reported for ${input.prUrl} at ${headSha}.\nCopilot loop: ${input.copilotStatus === 'SKIPPED' ? 'skipped' : 'clean'}. ${input.copilotSummary}\nCI: ${input.ciConclusion}. ${input.ciSummary}\nBot threads: ${bt.total} (fixed ${bt.fixed}, answered ${bt.resolvedWithReason}, escalated ${bt.escalated}). ${bt.summary}`,
     );
     await emit(conn, ctx, { type: 'delivery.reported', jobId: job.id, actor: agent.id, targets: [job.staff_agent_id], payload: { delivery_id: id, pr_url: input.prUrl, head_sha: headSha } });
     return { delivery_id: id, next: 'Keep waiting. Staff checks CI on this commit and confirms, or tells you what is still wrong.' };
