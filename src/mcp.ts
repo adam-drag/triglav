@@ -14,6 +14,7 @@ import { confirmDelivery, reportDelivery } from './delivery.ts';
 import { latestEventId, readEvents, RESEARCHER_WAKE_TYPES, STAFF_WAKE_TYPES, waitUntil, type EventRow, type Scope } from './events.ts';
 import { completeParent, createSpawnTicket, decisionsForHolder, getJob, JOB_STATUSES, listJobs, registerJob, reportProgress, updateJob } from './jobs.ts';
 import { reviewMode } from './models.ts';
+import { policyPluginsFor, POLICY_NOTICE } from './policy-plugins.ts';
 import { addSeconds, AppError, forbidden } from './lib.ts';
 import { MAX_LOGS, readBuildkiteBuild } from './buildkite-read.ts';
 import { recordVerdict, submitReviewPackage } from './reviews.ts';
@@ -317,13 +318,16 @@ export function buildMcpServer(ctx: Ctx): McpServer {
 
   agentTool(
     'get_job',
-    'Full job record: Linear snapshot, criteria, subjobs, dependencies, assignments, threads, blockers, reviews, open_objections (objections no Staff or Client answer covers yet), plan_review (of the top-level job), and review_mode (how to review a PR before delivery: auto, copilot or ci_only). A Senior holding the job\'s implement assignment also gets decisions: the job\'s and its parent\'s decisions not superseded, newest first, in full.',
+    'Full job record: Linear snapshot, criteria, subjobs, dependencies, assignments, threads, blockers, reviews, open_objections (objections no Staff or Client answer covers yet), plan_review (of the top-level job), review_mode (how to review a PR before delivery: auto, copilot or ci_only), and policy_hints (the Client\'s local policy guidance for this repository, when a plugin matches: guidance to try to follow, never a gate). A Senior holding the job\'s implement assignment also gets decisions: the job\'s and its parent\'s decisions not superseded, newest first, in full.',
     { job_id: z.string() },
     READ,
     async (agent, a) => {
       const decisions = await decisionsForHolder(ctx, agent, a.job_id);
+      const full = await getJob(ctx.pool, a.job_id);
+      const policy = policyPluginsFor(String(full.job.repo_path ?? ''));
       return {
-        ...(await getJob(ctx.pool, a.job_id)),
+        ...full,
+        ...(policy.length ? { policy_hints: { notice: POLICY_NOTICE, plugins: policy } } : {}),
         open_objections: await openObjections(ctx.pool, a.job_id),
         plan_review: await planReviewOf(ctx.pool, a.job_id),
         review_mode: await reviewMode(ctx.pool),
