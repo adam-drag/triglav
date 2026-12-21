@@ -750,6 +750,7 @@ function JobPage({ id, version, names }: { id: string; version: number; names: N
         <p>
           Next action: <strong data-testid="job-next-action">{j.next_action}</strong> · Staff: <Who id={j.staff_agent_id} names={names} /> ·{' '}
           {j.kind === 'research' && <>Research job: {j.options?.sources === 'code_web' ? 'repository and web' : 'repository only'}, {j.options?.depth === 'deep' ? 'deep' : 'light'} · </>}
+          {data.policy_plugins?.length > 0 && <span data-testid="job-policy-plugins">Local policy: {data.policy_plugins.join(', ')} · </span>}
           {j.source === 'linear' ? `Linear state: ${j.linear_state ?? 'unknown'} · fetched ${fmt(j.linear_fetched_at)}` : j.source === 'prompt' ? 'Started from a prompt' : `Started from a ticket link, read ${fmt(j.linear_fetched_at)}`}
           {j.parent_job_id && (
             <>

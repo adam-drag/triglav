@@ -29,6 +29,7 @@ import { approveSplit, MAX_SPLIT_NOTE_CHARS, returnSplit } from './splits.ts';
 import { approveRefinement, clientRefine, MAX_REFINE_TEXT } from './refine.ts';
 import { AppError, notFound, redactSecrets } from './lib.ts';
 import { buildMcpServer, GUIDE_ROLES, loadGuide } from './mcp.ts';
+import { policyPluginsFor } from './policy-plugins.ts';
 import { buildOperatorServer } from './operator.ts';
 import { buildArchitectServer } from './architect.ts';
 import { architectMessage, MAX_REFS, RefSchema } from './architect-refs.ts';
@@ -293,7 +294,9 @@ export function buildServer(ctx: Ctx, opts: { enrollmentKey: string; runnerKey: 
   app.get('/api/jobs', async () => listJobs(ctx));
   app.get('/api/jobs/:id', async (req) => {
     const id = (req.params as { id: string }).id;
-    return { ...(await getJob(ctx.pool, id)), open_objections: await openObjections(ctx.pool, id) };
+    const full = await getJob(ctx.pool, id);
+    // Names only: the dashboard shows which plugins apply, the text goes to the agents.
+    return { ...full, open_objections: await openObjections(ctx.pool, id), policy_plugins: policyPluginsFor(String(full.job.repo_path ?? '')).map((p) => p.plugin) };
   });
   // Local review rounds and Copilot rounds of a job. A separate route: reviewer text is large and only the dashboard needs it.
   app.get('/api/jobs/:id/reviews', async (req) => {

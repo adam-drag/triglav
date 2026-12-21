@@ -207,6 +207,19 @@ Before a Senior pushes, it asks for a local code review (`request_code_review`).
 - **Copilot rounds.** At most 3 per PR, asked with `request_copilot_review` and recorded with `record_copilot_result`; none after "Approval recommended" or a round with no P0-P2 finding that was not "Previously missed", and none after a small fix: round 2 and later need a fix of more than 50 lines and more than 25% of the PR (`fix_lines` and `pr_lines`, stored on the round), because Copilot re-reads the whole PR and the local gate already reviewed the fix. The server cannot run `gh` and Seniors still have it, so this is a bar, not a hard boundary, and the counts are the Senior's own report.
 - **The review comment on the PR.** After the gate passes on a head, the Senior asks `get_review_comment` for the text and posts it once with `gh pr comment`, then edits that comment after later rounds. The text lists every finished or failed round of the job with its seats, cost and merged findings with the Senior's triage, is quoted so that reviewer text cannot render markup or mentions, and has no link outside GitHub. The server cannot run `gh`, so posting it is a bar, not a hard boundary.
 
+### Local policy plugins
+
+Triglav stays generic. Rules that belong to your own organisation (for example how its AI reviewer rates risk) go in a plugin that you keep on your machine and never commit. A plugin is plain text:
+
+```
+~/.config/triglav/plugins/<name>/plugin.json   {"description": "...", "repos": ["manufacturing", "srv-*"]}
+~/.config/triglav/plugins/<name>/*.md          the guidance, read in name order
+```
+
+`repos` are matched against the last folder of a job's repository path (`*` matches any characters; `["*"]` matches every repository). Create the folder before `docker compose up`: `mkdir -p ~/.config/triglav/plugins`. The server mounts it read-only. The text is read on every `get_job`, so an edit applies at once, with no restart.
+
+For a matching job, `get_job` returns `policy_hints`, and Staff and Seniors read it before they plan. It is guidance, not a gate: an agent that cannot follow part of it goes on and says which part and why in the PR notes. A plugin changes no tool, permission, command or review rule, and it cannot make Triglav refuse anything. Plugin files that are links, a bad manifest and a plugin with no text are skipped; at most 5 plugins apply, each cut at 20,000 characters. The job page shows which plugins apply. The text is yours, so agents treat it as the Client's guidance, but agents share your OS user, so this raises the bar and is not a hard boundary.
+
 ## Security
 
 Who can call what:
@@ -378,6 +391,7 @@ node scripts/review-eval/cli.ts score --runs review-eval-out/try1 --judgments <f
 | `src/client-auth.ts` | The Client's password hash, sessions (local and public scope), the login rate limits and the public login record |
 | `src/config.ts` | The credentials the server needs before it starts, and the listener settings (`ORCH_PUBLIC_URL`, `ORCH_DASHBOARD_URL`, `ORCH_DASHBOARD_PORT`) |
 | `src/guide/` | Agent instructions, one card per role |
+| `src/policy-plugins.ts` | Local policy plugins from `ORCH_PLUGINS_DIR` (`~/.config/triglav/plugins`): matched by repository folder, returned by `get_job` as `policy_hints` |
 | `src/migrations/` | Database schema |
 | `web/` | React dashboard |
 | `e2e/` | Playwright tests and the scripted agent (`sim.ts`) |
