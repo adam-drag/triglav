@@ -12,7 +12,7 @@ import { POLICY, type Ctx } from './context.ts';
 import { exec, queryOne } from './db.ts';
 import { confirmDelivery, reportDelivery } from './delivery.ts';
 import { latestEventId, readEvents, RESEARCHER_WAKE_TYPES, STAFF_WAKE_TYPES, waitUntil, type EventRow, type Scope } from './events.ts';
-import { completeParent, createSpawnTicket, decisionsForHolder, getJob, JOB_STATUSES, listJobs, registerJob, reportProgress, updateJob } from './jobs.ts';
+import { completeParent, createSpawnTicket, decisionsForHolder, getJob, JOB_STATUSES, listJobs, registerJob, releaseAssignment, reportProgress, updateJob } from './jobs.ts';
 import { reviewMode } from './models.ts';
 import { policyPluginsFor, POLICY_NOTICE } from './policy-plugins.ts';
 import { addSeconds, AppError, forbidden } from './lib.ts';
@@ -396,6 +396,15 @@ export function buildMcpServer(ctx: Ctx): McpServer {
     { job_id: z.string(), role: z.enum(['senior', 'reviewer']), brief: z.string().min(1).describe('What the agent should do, in a few sentences.') },
     WRITE,
     (agent, a) => createSpawnTicket(ctx, agent, { jobId: a.job_id, role: a.role, brief: a.brief }),
+  );
+
+  agentTool(
+    'release_assignment',
+    'Staff: take back the Senior assignment of your job when its Senior has gone silent (no call for a long time, no transcript), without waiting for the scheduler. Refused while the Senior is still live. Its later writes are refused. The reason is a note for the record, not an instruction.',
+    { job_id: z.string(), reason: z.string().min(1).max(300) },
+    WRITE,
+    (agent, a) => releaseAssignment(ctx, agent, { jobId: a.job_id, reason: a.reason }),
+    { untrusted: true },
   );
 
   agentTool(

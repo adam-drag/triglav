@@ -17,6 +17,11 @@ export const POLICY = {
   // Renewed by every Triglav call. Silent Seniors often stalled 25 to 30 minutes, and most of those that wrote again did so
   // within 10 minutes of expiry (2026-11-16 to 2026-11-23). 45 minutes covers that stall.
   leaseSec: 45 * 60,
+  // Staff may take back a Senior's assignment (release_assignment) only after the Senior has shown no sign of life for this
+  // long. Seniors have no transcript or busy report of their own, so the server sees only their calls and waits. It is below
+  // leaseSec on purpose: Staff decides, and the scheduler never releases early, because silent Seniors stalled 25 to 30
+  // minutes and then wrote again (2026-11-16 to 2026-11-23). The returning Senior is fenced.
+  seniorSilentReleaseSec: 30 * 60,
   spawnTicketSec: 30 * 60,
   presenceActiveSec: 2 * 60,
   presenceOfflineSec: 15 * 60,
