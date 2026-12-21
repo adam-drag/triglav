@@ -1,5 +1,5 @@
 import type { PoolConnection } from 'mysql2/promise';
-import type { Agent } from './agents.ts';
+import { releaseHeldAssignment, sessionActivity, type Agent } from './agents.ts';
 import { POLICY, tx, type Ctx } from './context.ts';
 import { exec, json, parseJson, query, queryOne, type Conn, type Row } from './db.ts';
 import { emit } from './events.ts';
@@ -487,6 +487,27 @@ export async function createSpawnTicket(ctx: Ctx, agent: Agent, input: { jobId: 
       return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: startHint(configured), fallback: null, started_by_runner: true };
     }
     return { spawn_ticket: code, assignment_id: assignment.id as string, expires_at: expires, start_prompt: prompt, model: configured ? startHint(configured) : null, fallback };
+  });
+}
+
+/**
+ * Staff: gives back the Senior assignment of a job whose Senior has gone silent, before the lease runs out. The
+ * server decides: a Senior that the liveness test or the silence grace still counts as live is refused. `reason` is
+ * stored as data and never followed.
+ */
+export async function releaseAssignment(ctx: Ctx, agent: Agent, input: { jobId: string; reason: string }) {
+  return tx(ctx, async (conn) => {
+    const job = await lockJob(conn, input.jobId);
+    requireStaffOf(agent, job);
+    const a = await queryOne(conn, `SELECT * FROM assignments WHERE job_id = ? AND kind = 'implement' AND status = 'held' FOR UPDATE`, [job.id]);
+    if (!a || !a.owner_agent_id) throw conflict(`No Senior holds an assignment on job ${job.id}.`);
+    const { active, lastSeen } = await sessionActivity(conn, ctx, a.owner_agent_id);
+    if (active > 0) {
+      const seen = lastSeen ? `last seen at ${lastSeen.toISOString()}` : 'not seen recently';
+      throw conflict(`The Senior on ${job.id} is still live (${seen}). Release it only after it has been silent for ${POLICY.seniorSilentReleaseSec / 60} minutes; the lease expires after ${POLICY.leaseSec / 60} minutes without a call.`);
+    }
+    await releaseHeldAssignment(conn, ctx, a, { actor: agent.id, outcome: 'released_by_staff', reason: 'released_by_staff', note: input.reason });
+    return { released: true, assignment_id: a.id as string, previous_owner: a.owner_agent_id as string };
   });
 }
 

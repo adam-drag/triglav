@@ -1,13 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { agentActivity, openWorkFor, authenticate, controlFor, endSession, listAgents, pokeAgent, registerAgent, type Agent } from '../src/agents.ts';
+import { agentActivity, openWorkFor, authenticate, controlFor, endSession, listAgents, markWaiting, pokeAgent, registerAgent, type Agent } from '../src/agents.ts';
 import { clientQueue, dismissBlocker, raiseBlocker, resolveBlocker } from '../src/blockers.ts';
 import { askQuestion, awaitQuestion, clientInbox, markInboxSeen, postMessage, readThread, recordDecision } from '../src/board.ts';
 import { POLICY } from '../src/context.ts';
+import { addSeconds } from '../src/lib.ts';
 import { exec, query, queryOne } from '../src/db.ts';
 import { latestEventId, readEvents, RESEARCHER_WAKE_TYPES } from '../src/events.ts';
 import { cancelJobRequest, createJobRequest, MAX_QUEUED_REQUESTS, readJobRequest, replaceStaffForJob, startStaffForJob } from '../src/job-requests.ts';
 import { dismissResume, expireStaleLaunches, finishLaunch, nextLaunch, recentLaunches, requestResume, requestSwitch, resumeList } from '../src/telemetry.ts';
-import { clientFinished, completeParent, createSpawnTicket, getJob, listJobs, markFinishedSeen, reassignStaff, registerJob, reopenForDelivery, reportProgress, setControl, updateJob } from '../src/jobs.ts';
+import { clientFinished, completeParent, createSpawnTicket, getJob, listJobs, markFinishedSeen, reassignStaff, registerJob, releaseAssignment, reopenForDelivery, reportProgress, setControl, updateJob } from '../src/jobs.ts';
 import { recordVerdict, submitReviewPackage } from '../src/reviews.ts';
 import { markDone, confirmDelivery, reportDelivery } from '../src/delivery.ts';
 import { reviewMode, setReviewMode } from '../src/models.ts';
@@ -1456,5 +1457,83 @@ describe.skipIf(!TEST_DB_URL)('coordination', () => {
     } finally {
       await exec(env.ctx.pool, `DELETE FROM host_disk`);
     }
+  });
+
+  describe('silent Senior release', () => {
+    const silentRow = (asg: string) => queryOne(env.ctx.pool, `SELECT status, owner_agent_id, lease_expires_at, failed_attempts, current_attempt FROM assignments WHERE id = ?`, [asg]);
+    /** Every assignment.orphaned event of a job after a cursor. Read from the table: readEvents hides a reader's own events. */
+    const orphanEvents = async (jobId: string, cursor: number) => {
+      const rows = await query(env.ctx.pool, `SELECT payload FROM events WHERE id > ? AND type = 'assignment.orphaned' AND job_id = ? ORDER BY id`, [cursor, jobId]);
+      return rows.map((r) => (typeof r.payload === 'string' ? JSON.parse(r.payload) : r.payload) as Record<string, unknown>);
+    };
+
+    it('fences a Senior that returns after Staff released its assignment', async () => {
+      env.clock.set('2026-12-18T13:00:00.000Z');
+      const { agent: staff } = await register('staff');
+      const { a } = await setupJob(staff);
+      const first = await spawnSenior(staff, a);
+      const asg = first.reg.assignment!;
+      await reportProgress(env.ctx, first.agent, { assignmentId: asg.id, attempt: asg.attempt, note: 'started' });
+      env.clock.advance(POLICY.seniorSilentReleaseSec + 60);
+      await tick(env.ctx);
+      // The scheduler leaves it alone: the lease (45 minutes) has not run out.
+      expect(await silentRow(asg.id)).toMatchObject({ status: 'held', owner_agent_id: first.agent.id, failed_attempts: 0 });
+      await releaseAssignment(env.ctx, staff, { jobId: a, reason: 'silent' });
+      expect(await silentRow(asg.id)).toMatchObject({ status: 'open', owner_agent_id: null });
+
+      await expect(reportProgress(env.ctx, first.agent, { assignmentId: asg.id, attempt: asg.attempt, note: 'back' })).rejects.toThrow(/no longer current/);
+      const second = await spawnSenior(staff, a);
+      expect(second.reg.assignment!.attempt).toBe(asg.attempt + 1);
+      await expect(reportProgress(env.ctx, first.agent, { assignmentId: asg.id, attempt: asg.attempt, note: 'late' })).rejects.toThrow(/no longer current/);
+    });
+
+    it('refuses a release while the Senior is waiting or called recently', async () => {
+      env.clock.set('2026-12-18T11:00:00.000Z');
+      const { agent: staff } = await register('staff');
+      const { a } = await setupJob(staff);
+      const waiting = await spawnSenior(staff, a);
+      const wAsg = waiting.reg.assignment!;
+      await reportProgress(env.ctx, waiting.agent, { assignmentId: wAsg.id, attempt: wAsg.attempt, note: 'waiting' });
+      await markWaiting(env.ctx, waiting.agent, addSeconds(env.clock.now(), 3600));
+      env.clock.advance(POLICY.seniorSilentReleaseSec + 60);
+      await expect(releaseAssignment(env.ctx, staff, { jobId: a, reason: 'x' })).rejects.toThrow(/still live/);
+
+      const b = await setupJob(staff);
+      const recent = await spawnSenior(staff, b.a);
+      const rAsg = recent.reg.assignment!;
+      await reportProgress(env.ctx, recent.agent, { assignmentId: rAsg.id, attempt: rAsg.attempt, note: 'start' });
+      env.clock.advance(POLICY.seniorSilentReleaseSec - 300);
+      await reportProgress(env.ctx, recent.agent, { assignmentId: rAsg.id, attempt: rAsg.attempt, note: 'still here' });
+      env.clock.advance(120);
+      await expect(releaseAssignment(env.ctx, staff, { jobId: b.a, reason: 'x' })).rejects.toThrow(/still live/);
+    });
+
+    it('lets the job\'s own Staff release a silent Senior, and refuses a live one, another Staff and a Senior', async () => {
+      env.clock.set('2026-12-18T15:00:00.000Z');
+      const { agent: staff } = await register('staff');
+      const { agent: other } = await register('staff');
+      const { a } = await setupJob(staff);
+      const first = await spawnSenior(staff, a);
+      const asg = first.reg.assignment!;
+      await reportProgress(env.ctx, first.agent, { assignmentId: asg.id, attempt: asg.attempt, note: 'started' });
+      const cursor = await latestEventId(env.ctx.pool);
+
+      env.clock.advance(5 * 60);
+      await expect(releaseAssignment(env.ctx, staff, { jobId: a, reason: 'checking' })).rejects.toThrow(/still live/);
+      await expect(releaseAssignment(env.ctx, other, { jobId: a, reason: 'not mine' })).rejects.toThrow(/Only the owning Staff/);
+      await expect(releaseAssignment(env.ctx, first.agent, { jobId: a, reason: 'mine?' })).rejects.toThrow(/Only the owning Staff/);
+      expect(await silentRow(asg.id)).toMatchObject({ status: 'held', owner_agent_id: first.agent.id });
+
+      env.clock.advance(POLICY.seniorSilentReleaseSec);
+      const out = await releaseAssignment(env.ctx, staff, { jobId: a, reason: 'Senior is stuck on a stale branch' });
+      expect(out).toMatchObject({ released: true, assignment_id: asg.id, previous_owner: first.agent.id });
+      expect(await silentRow(asg.id)).toMatchObject({ status: 'open', owner_agent_id: null, failed_attempts: 0 });
+      const attempt = await queryOne(env.ctx.pool, `SELECT outcome FROM attempts WHERE assignment_id = ? AND number = ?`, [asg.id, asg.attempt]);
+      expect(attempt?.outcome).toBe('released_by_staff');
+      const events = await orphanEvents(a, cursor);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ reason: 'released_by_staff', note: 'Senior is stuck on a stale branch', failed_attempts: 0 });
+      await expect(releaseAssignment(env.ctx, staff, { jobId: a, reason: 'again' })).rejects.toThrow(/No Senior holds/);
+    });
   });
 });

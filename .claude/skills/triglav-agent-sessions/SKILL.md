@@ -5,7 +5,7 @@ description: How agent registration, session tokens, presence, heartbeats, the e
 
 # Agent sessions, presence and events
 
-Verified against the code on 2026-11-24 (the lease, `POLICY.leaseSec`, now 45 minutes); on 2026-11-20 (`busy_at`, the busy-sessions report and migration 069, after the merge with main); before that on 2026-11-12 (wait and compaction facts moved from AGENTS.md); before that on 2026-10-15 (`endSession` 2026-10-18, stop hook 2026-10-21). If you find this out of date, fix it in the same PR.
+Verified against the code on 2026-12-18 (`sessionActivity` and `seniorSilentReleaseSec`, used by `release_assignment` only); on 2026-11-24 (the lease, `POLICY.leaseSec`, now 45 minutes); on 2026-11-20 (`busy_at`, the busy-sessions report and migration 069, after the merge with main); before that on 2026-11-12 (wait and compaction facts moved from AGENTS.md); before that on 2026-10-15 (`endSession` 2026-10-18, stop hook 2026-10-21). If you find this out of date, fix it in the same PR.
 
 ## Files
 
@@ -25,6 +25,7 @@ Verified against the code on 2026-11-24 (the lease, `POLICY.leaseSec`, now 45 mi
 - Registering a ticket holder claims its assignment in the same transaction (`claimAssignment`), which starts a new attempt number. See the `triglav-jobs-and-leases` skill.
 - The session token is `newSecret(TOKEN_PREFIX)`; only its SHA-256 is stored in `agent_sessions.token_hash`.
 - `authenticate()` runs on every agent call. It updates `last_seen_at` and **renews the lease of every held assignment** (`POLICY.leaseSec`, 45 min). Any call is a heartbeat.
+- A Senior has no transcript or busy signal, so silence is judged by `sessionActivity` (`src/agents.ts`): no live session and no timestamp (`last_seen_at`, `waiting_until`, `transcript_at`, `busy_at`) newer than `POLICY.seniorSilentReleaseSec` (30 min, `src/context.ts`). `leaseSec` (45 min) is unchanged. Only Staff's `release_assignment` uses it; the scheduler never releases before the lease expires, since silent Seniors stall 25 to 30 minutes and then write again.
 - `endSession()` marks the session ended (it can never authenticate again) and gives back the assignments it holds at once; see the `triglav-jobs-and-leases` skill.
 
 ## Presence (derived, never stored)

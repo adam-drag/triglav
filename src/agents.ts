@@ -178,23 +178,59 @@ export async function endSession(ctx: Ctx, agent: Agent, reason: string): Promis
     await exec(conn, `UPDATE agent_sessions SET ended_at = ?, end_reason = ?, waiting_until = NULL WHERE id = ?`, [now, reason, agent.session_id]);
     const held = await query(conn, `SELECT * FROM assignments WHERE owner_agent_id = ? AND status = 'held' FOR UPDATE`, [agent.id]);
     for (const a of held) {
-      await exec(conn, `UPDATE attempts SET ended_at = ?, outcome = 'session_ended' WHERE assignment_id = ? AND number = ? AND ended_at IS NULL`, [now, a.id, a.current_attempt]);
-      const job = await queryOne(conn, `SELECT staff_agent_id, status FROM jobs WHERE id = ?`, [a.job_id]);
-      if (!job || ['done', 'cancelled'].includes(job.status)) {
-        await exec(conn, `UPDATE assignments SET status = 'closed', lease_expires_at = NULL WHERE id = ?`, [a.id]);
-        continue;
-      }
-      await exec(conn, `UPDATE assignments SET status = 'open', owner_agent_id = NULL, lease_expires_at = NULL WHERE id = ?`, [a.id]);
-      await emit(conn, ctx, {
-        type: 'assignment.orphaned',
-        jobId: a.job_id,
-        actor: agent.id,
-        targets: [job.staff_agent_id].filter(Boolean),
-        payload: { assignment_id: a.id, attempt: a.current_attempt, previous_owner: agent.id, failed_attempts: Number(a.failed_attempts), reason: 'session_ended' },
-      });
+      await releaseHeldAssignment(conn, ctx, a, { actor: agent.id, outcome: 'session_ended', reason: 'session_ended' });
     }
     await emit(conn, ctx, { type: 'agent.left', actor: agent.id, payload: { reason } });
   });
+}
+
+/**
+ * Gives a held assignment back to Staff without counting a failed attempt: the attempt ends with `outcome`, the
+ * assignment reopens with no owner (or closes when its job is over), and Staff gets one `assignment.orphaned` with
+ * `reason`. The caller holds the assignment row lock (FOR UPDATE) and has checked that the owner is gone.
+ */
+export async function releaseHeldAssignment(conn: Conn, ctx: Ctx, a: Row, opts: { actor: string; outcome: string; reason: string; note?: string }): Promise<void> {
+  const now = ctx.clock.now();
+  await exec(conn, `UPDATE attempts SET ended_at = ?, outcome = ? WHERE assignment_id = ? AND number = ? AND ended_at IS NULL`, [now, opts.outcome, a.id, a.current_attempt]);
+  const job = await queryOne(conn, `SELECT staff_agent_id, status FROM jobs WHERE id = ?`, [a.job_id]);
+  if (!job || ['done', 'cancelled'].includes(job.status)) {
+    await exec(conn, `UPDATE assignments SET status = 'closed', lease_expires_at = NULL WHERE id = ?`, [a.id]);
+    return;
+  }
+  await exec(conn, `UPDATE assignments SET status = 'open', owner_agent_id = NULL, lease_expires_at = NULL WHERE id = ?`, [a.id]);
+  await emit(conn, ctx, {
+    type: 'assignment.orphaned',
+    jobId: a.job_id,
+    actor: opts.actor,
+    targets: [job.staff_agent_id].filter(Boolean),
+    payload: {
+      assignment_id: a.id,
+      attempt: a.current_attempt,
+      previous_owner: a.owner_agent_id,
+      failed_attempts: Number(a.failed_attempts),
+      reason: opts.reason,
+      // Staff's free text, stored as data: clients show it quoted and never follow it.
+      ...(opts.note ? { note: opts.note } : {}),
+    },
+  });
+}
+
+/**
+ * Locks every open session of an agent, then counts the ones with a sign of life: LIVE_SESSION_SQL (the liveness test
+ * every other check uses), or any timestamp after `POLICY.seniorSilentReleaseSec` ago. Zero means the agent has been
+ * silent for that long. The lock makes a heartbeat wait for the caller's transaction, so the count cannot go stale.
+ */
+export async function sessionActivity(conn: Conn, ctx: Ctx, agentId: string): Promise<{ active: number; lastSeen: Date | null }> {
+  const rows = await query(conn, `SELECT s.last_seen_at FROM agent_sessions s WHERE s.agent_id = ? AND s.ended_at IS NULL FOR UPDATE`, [agentId]);
+  const cutoff = addSeconds(ctx.clock.now(), -POLICY.seniorSilentReleaseSec);
+  const counted = await queryOne(
+    conn,
+    `SELECT COUNT(*) AS n FROM agent_sessions s WHERE s.agent_id = ? AND s.ended_at IS NULL
+       AND (${LIVE_SESSION_SQL} OR s.last_seen_at > ? OR s.waiting_until > ? OR s.transcript_at > ? OR s.busy_at > ?)`,
+    [agentId, ...liveSessionParams(ctx), cutoff, cutoff, cutoff, cutoff],
+  );
+  const lastSeen = rows.reduce<Date | null>((m, r) => (!m || r.last_seen_at > m ? r.last_seen_at : m), null);
+  return { active: Number(counted?.n ?? 0), lastSeen };
 }
 
 // starting is for a researcher persona whose run is queued; between runs a persona is waiting.
