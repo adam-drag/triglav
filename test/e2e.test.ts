@@ -132,6 +132,7 @@ describe.skipIf(!TEST_DB_URL)('end to end over MCP', () => {
       copilot_status: 'DONE',
       copilot_summary: '2 rounds; 1 finding fixed, 1 false positive',
       ci_summary: 'ci: success on abc1234',
+      bot_threads: { total: 0, fixed: 0, resolved_with_reason: 0, escalated: 0, summary: '' },
     };
     await expect(seniorC.call('report_delivery', { ...delivery, ci_conclusion: 'failure' })).rejects.toThrow();
     await seniorC.call('report_delivery', { ...delivery, ci_conclusion: 'success' });

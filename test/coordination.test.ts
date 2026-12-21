@@ -585,12 +585,23 @@ describe.skipIf(!TEST_DB_URL)('coordination', () => {
     await resolveBlocker(env.ctx, { kind: 'client' }, { blockerId: blocker.id, resolution: 'One more round, then accept.' });
     expect((await getJob(env.ctx.pool, a)).job.status).toBe('in_progress');
     const p4 = await submit([{ finding_id: 'f3', disposition: 'fixed', note: 'fixed for real' }]);
-    const delivery = { assignmentId: asg.id, attempt: asg.attempt, prUrl: 'https://github.com/x/pull/1', headSha: 'a1b2c3d', copilotStatus: 'DONE' as const, copilotSummary: 'clean', ciConclusion: 'success' as const, ciSummary: 'ci pass' };
+    const delivery = { assignmentId: asg.id, attempt: asg.attempt, prUrl: 'https://github.com/x/pull/1', headSha: 'a1b2c3d', copilotStatus: 'DONE' as const, copilotSummary: 'clean', ciConclusion: 'success' as const, ciSummary: 'ci pass', botThreads: { total: 0, fixed: 0, resolvedWithReason: 0, escalated: 0, summary: '' } };
     await expect(reportDelivery(env.ctx, s.agent, delivery)).rejects.toThrow(/Delivery starts after the review accepts/);
     await recordVerdict(env.ctx, staff, { packageId: p4.package_id, outcome: 'accept', findings: [{ id: 'o1', required: false, text: 'rename helper' }] });
     expect((await getJob(env.ctx.pool, a)).job.status).toBe('delivering');
     await expect(confirmDelivery(env.ctx, staff, { jobId: a, headSha: 'a1b2c3d', ciConclusion: 'success', evidence: 'x' })).rejects.toThrow(/not reported/);
     await expect(reportDelivery(env.ctx, s.agent, { ...delivery, headSha: 'main' })).rejects.toThrow(/hex commit/);
+    // Every bot thread is fixed, answered with a reason, or escalated: the counts must add up and be explained.
+    const three = { total: 3, fixed: 1, resolvedWithReason: 1, escalated: 0, summary: 'bugbot: early return, fixed in abc; coderabbit: nit, intended; bugbot: naming, fixed' };
+    await expect(reportDelivery(env.ctx, s.agent, { ...delivery, botThreads: three })).rejects.toThrow(/must equal total/);
+    await expect(reportDelivery(env.ctx, s.agent, { ...delivery, botThreads: { ...three, fixed: 2, summary: ' ' } })).rejects.toThrow(/summary must list/);
+    await expect(reportDelivery(env.ctx, s.agent, { ...delivery, botThreads: { total: 1, fixed: 0, resolvedWithReason: 0, escalated: 1, summary: 'bugbot: product call' } })).rejects.toThrow(/no client_decision blocker exists/);
+    const decision = (await raiseBlocker(env.ctx, s.agent, { jobId: a, kind: 'client_decision', requestedDecision: 'Keep the early return?', unblockCondition: 'The Client answers.' })) as any;
+    await expect(reportDelivery(env.ctx, s.agent, { ...delivery, botThreads: { total: 1, fixed: 0, resolvedWithReason: 0, escalated: 1, summary: 'bugbot: product call' } })).rejects.toThrow(/is blocked/);
+    await resolveBlocker(env.ctx, { kind: 'client' }, { blockerId: decision.blocker_id, resolution: 'Keep it.' });
+    await reportDelivery(env.ctx, s.agent, { ...delivery, botThreads: { total: 1, fixed: 0, resolvedWithReason: 0, escalated: 1, summary: 'bugbot: product call, Client said keep' } });
+    expect((await getJob(env.ctx.pool, a)).deliveries[0].bot_threads).toContain('"escalated":1');
+    await exec(env.ctx.pool, `DELETE FROM deliveries WHERE job_id = ?`, [a]);
     await reportDelivery(env.ctx, s.agent, delivery);
     await expect(confirmDelivery(env.ctx, staff, { jobId: a, headSha: 'ffff000', ciConclusion: 'success', evidence: 'x' })).rejects.toThrow(/reported a1b2c3d/);
     // An objection nobody answered blocks the confirmation until Staff answers it or says on the record why not.
